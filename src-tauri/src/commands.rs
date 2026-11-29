@@ -838,23 +838,25 @@ pub async fn instrument_connect(
                 .unwrap()
                 .insert(id.clone(), connection);
             let now = now_millis();
-            let mut manager = state.manager.lock().unwrap();
-            if let Some(workspace) = manager.active_mut() {
-                if let Some(instrument) = workspace.instrument_mut(&id) {
-                    instrument.mark_connected(idn.clone(), now);
-                    instrument.capabilities = InstrumentDriver::from_idn(&idn)
-                        .commands
-                        .iter()
-                        .map(|c| c.name.clone())
-                        .collect();
+            {
+                let mut manager = state.manager.lock().unwrap();
+                if let Some(workspace) = manager.active_mut() {
+                    if let Some(instrument) = workspace.instrument_mut(&id) {
+                        instrument.mark_connected(idn.clone(), now);
+                        instrument.capabilities = InstrumentDriver::from_idn(&idn)
+                            .commands
+                            .iter()
+                            .map(|c| c.name.clone())
+                            .collect();
+                    }
+                    workspace.timeline.record(TimelineEvent::new(
+                        now,
+                        Some(id.clone()),
+                        TimelineEventKind::Command,
+                        format!("connected: {idn}"),
+                    ));
                 }
-                workspace.timeline.record(TimelineEvent::new(
-                    now,
-                    Some(id.clone()),
-                    TimelineEventKind::Command,
-                    format!("connected: {idn}"),
-                ));
-            }
+            } // guard dropped before the read-only re-lock below.
             let _ = app.emit(
                 EVENT_WORKSPACE_INSTRUMENT_CONNECTED,
                 InstrumentEvent {

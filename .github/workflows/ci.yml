@@ -88,6 +88,8 @@ jobs:
             rustup toolchain install stable --profile minimal --component rustfmt,clippy --no-self-update
             rustup default stable
           '
+          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
+          export PATH="$CARGO_HOME/bin:$PATH"
 
       - name: Format
         run: cargo fmt --all -- --check
@@ -167,6 +169,8 @@ jobs:
             rustup toolchain install stable --profile minimal --no-self-update
             rustup default stable
           '
+          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
+          export PATH="$CARGO_HOME/bin:$PATH"
 
       # Compiles the Tauri backend without producing installers.
       - name: Check the Tauri backend

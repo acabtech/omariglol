@@ -82,7 +82,9 @@ volts = (code - y_origin - y_reference) * y_increment
 | `<file>.json` | Metadata sidecar: source, mode, format, point count, chunk count, units and the preamble (disable with `--no-metadata`) |
 
 The `.npy` extension is added automatically when the output path has none, so
-`riglol capture ... /tmp/ch1` produces `/tmp/ch1.npy` and `/tmp/ch1.json`.
+`riglol capture ... /tmp/ch1` produces `/tmp/ch1.npy` and `/tmp/ch1.json`. The
+sidecar *appends* `.json` to the full output name, so an explicit extension is
+kept: `/tmp/out.npy` produces `/tmp/out.npy.json` (never `/tmp/out.json`).
 
 ## Hardware notes (verified on a DS1054Z, firmware 00.04.04.SP4)
 

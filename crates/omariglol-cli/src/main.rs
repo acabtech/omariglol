@@ -949,7 +949,9 @@ fn cmd_capture(args: CaptureArgs) -> anyhow::Result<()> {
     }
 
     if !args.no_metadata {
-        let meta_path = file.with_extension("json");
+        // Append rather than replace the extension so `out.npy` gets
+        // `out.npy.json` (which also keeps `.npy` and `.png` sidecars distinct).
+        let meta_path = PathBuf::from(format!("{}.json", file.display()));
         waveform.write_metadata(&meta_path)?;
         vlog!(1, "wrote metadata to {}", meta_path.display());
     }

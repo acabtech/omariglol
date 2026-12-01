@@ -15,6 +15,7 @@
 #   --no-build          Do not build; use the binaries already in target/release.
 #   --theme-only        Install only the Omarchy theme template.
 #   --plugin-only       Install only the shell plugin.
+#   --plugin-section S  Bar section for the plugin widget (default: right).
 #   --force             Overwrite an existing configuration file.
 #   -h, --help          Show this help.
 #
@@ -102,6 +103,8 @@ do_build=1
 theme_only=0
 plugin_only=0
 force=0
+plugin_enabled=1
+plugin_section="${OMARIGLOL_PLUGIN_SECTION:-right}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -124,6 +127,10 @@ while [[ $# -gt 0 ]]; do
     --force)
       force=1
       shift
+      ;;
+    --plugin-section)
+      plugin_section="${2:?--plugin-section requires a value}"
+      shift 2
       ;;
     -h | --help)
       sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'
@@ -248,8 +255,7 @@ install_plugin() {
   local src="$here/omarchy/plugin"
   [[ -d "$src" ]] || die "plugin directory not found at $src"
   local dest="$target_home/.config/omarchy/plugins/tech.alatcerdas.omariglol"
-  local section="${OMARIGLOL_PLUGIN_SECTION:-right}"
-
+  local section="$plugin_section"
   # The repository root has a manifest for `omarchy plugin add`, but the
   # installer deliberately copies the plugin tree directly: it must also work
   # from a release bundle and must not depend on omarchy's clone cache.
@@ -265,6 +271,7 @@ install_plugin() {
   own "$(dirname "$dest")"
 
   if [[ -z "$omarchy_bin" ]]; then
+    plugin_enabled=0
     warn "omarchy not found; enable the plugin via Setup > Plugins"
     return 0
   fi
@@ -285,10 +292,11 @@ install_plugin() {
   local max_attempts=3
   until run_as_target "$omarchy_bin" plugin enable tech.alatcerdas.omariglol --section "$section"; do
     if [[ "$attempt" -ge "$max_attempts" ]]; then
-      warn "could not enable the plugin"
+      plugin_enabled=0
+      warn "could not enable the plugin after $attempt attempts"
       warn "run: omarchy plugin enable tech.alatcerdas.omariglol --section $section"
       warn "or use Setup > Plugins in the Omarchy menu"
-      return 0
+      return 1
     fi
     warn "enable failed (attempt $attempt/$max_attempts); retrying"
     attempt=$((attempt + 1))
@@ -347,9 +355,13 @@ fi
 if [[ "$theme_only" == 0 ]]; then
   install_cli
   setup_config
-  install_plugin
+  if ! install_plugin; then
+    plugin_enabled=0
+  fi
   restart_shell
-  verify_plugin
+  if [[ "$plugin_enabled" == 1 ]]; then
+    verify_plugin
+  fi
 fi
 
 log "omariglol installed"
@@ -361,3 +373,6 @@ fi
 echo "  config: $target_home/.config/omariglol/config.toml"
 echo "  plugin: $target_home/.config/omarchy/plugins/tech.alatcerdas.omariglol"
 echo "  logs:   $log_dir"
+if [[ "$plugin_enabled" == 0 ]]; then
+  warn "the bar widget is NOT active; run 'omarchy plugin enable tech.alatcerdas.omariglol --section $plugin_section' (or use Setup > Plugins in the Omarchy menu) and restart the shell"
+fi

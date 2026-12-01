@@ -71,18 +71,25 @@ jobs:
           rm -rf target
           ln -s "$CARGO_TARGET_DIR" target
 
-      - name: Repair cached Rust toolchain if corrupted
-        run: |
-          # Work around stale/corrupted rustup cache on the self-hosted runner
-          # (e.g. "Directory not empty (os error 39)" or component conflicts
-          # when updating the stable toolchain). Removing the toolchain lets
-          # rustup reinstall it cleanly while preserving download caches.
-          rm -rf "$RUSTUP_HOME/tmp" "$RUSTUP_HOME/toolchains/stable-x86_64-unknown-linux-gnu"
-
       - name: Install Rust toolchain (reused from RUSTUP_HOME)
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
+        run: |
+          # Work around stale/corrupted rustup and cargo caches on the self-hosted runner.
+          # Serialize with flock because RUSTUP_HOME/CARGO_HOME are shared across runners.
+          mkdir -p /ci/cache/locks
+          flock /ci/cache/locks/rustup.lock bash -ceu '
+            export PATH="$CARGO_HOME/bin:$PATH"
+            if ! command -v rustup >/dev/null 2>&1; then
+              pacman -S --noconfirm --needed --noprogressbar rustup >/dev/null
+            fi
+            rm -rf "$RUSTUP_HOME/tmp" "$RUSTUP_HOME/downloads" "$RUSTUP_HOME/update-hashes"               "$RUSTUP_HOME/toolchains/stable-x86_64-unknown-linux-gnu"               "$CARGO_HOME/registry/index"
+            rustup toolchain uninstall stable || true
+            rustup toolchain install stable --profile minimal --no-self-update
+            rustup default stable
+            rustup component add rustfmt --toolchain stable
+            rustup component add clippy --toolchain stable
+          '
+          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
+          export PATH="$CARGO_HOME/bin:$PATH"
 
       - name: Format
         run: cargo fmt --all -- --check
@@ -145,13 +152,23 @@ jobs:
 
       - uses: actions/checkout@v4
 
-      - name: Repair cached Rust toolchain if corrupted
-        run: |
-          # Work around stale/corrupted rustup cache on the self-hosted runner.
-          rm -rf "$RUSTUP_HOME/tmp" "$RUSTUP_HOME/toolchains/stable-x86_64-unknown-linux-gnu"
-
       - name: Install Rust toolchain (reused from RUSTUP_HOME)
-        uses: dtolnay/rust-toolchain@stable
+        run: |
+          # Work around stale/corrupted rustup and cargo caches on the self-hosted runner.
+          # Serialize with flock because RUSTUP_HOME/CARGO_HOME are shared across runners.
+          mkdir -p /ci/cache/locks
+          flock /ci/cache/locks/rustup.lock bash -ceu '
+            export PATH="$CARGO_HOME/bin:$PATH"
+            if ! command -v rustup >/dev/null 2>&1; then
+              pacman -S --noconfirm --needed --noprogressbar rustup >/dev/null
+            fi
+            rm -rf "$RUSTUP_HOME/tmp" "$RUSTUP_HOME/downloads" "$RUSTUP_HOME/update-hashes"               "$RUSTUP_HOME/toolchains/stable-x86_64-unknown-linux-gnu"               "$CARGO_HOME/registry/index"
+            rustup toolchain uninstall stable || true
+            rustup toolchain install stable --profile minimal --no-self-update
+            rustup default stable
+          '
+          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
+          export PATH="$CARGO_HOME/bin:$PATH"
 
       # Compiles the Tauri backend without producing installers.
       - name: Check the Tauri backend

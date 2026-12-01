@@ -85,8 +85,10 @@ jobs:
               "$RUSTUP_HOME/toolchains/stable-x86_64-unknown-linux-gnu" \
               "$CARGO_HOME/registry/index"
             rustup toolchain uninstall stable || true
-            rustup toolchain install stable --profile minimal --component rustfmt,clippy --no-self-update
+            rustup toolchain install stable --profile minimal --no-self-update
             rustup default stable
+            rustup component add rustfmt --toolchain stable
+            rustup component add clippy --toolchain stable
           '
           echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
           export PATH="$CARGO_HOME/bin:$PATH"

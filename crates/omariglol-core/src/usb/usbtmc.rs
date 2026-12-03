@@ -397,7 +397,18 @@ mod tests {
 
         // A wrong bTagInverse is rejected even when bTag matches.
         let bad_inverse = vec![
-            MSG_REQUEST_DEV_DEP_MSG_IN, tag, tag, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            MSG_REQUEST_DEV_DEP_MSG_IN,
+            tag,
+            tag,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
         ];
         assert!(validate_btag_echo(&bad_inverse, tag).is_err());
 

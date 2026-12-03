@@ -45,6 +45,23 @@ fn validate_declared_len(declared: usize) -> Result<()> {
     Ok(())
 }
 
+/// Verify that a bulk-in header echoes the request's `bTag`/`bTagInverse`.
+///
+/// Per the USBTMC specification the device must echo both bytes; a mismatch
+/// means the response is stale, duplicated or misordered and must not be
+/// attributed to the current request.
+fn validate_btag_echo(header: &[u8], tag: u8) -> Result<()> {
+    if header.len() < 3 || header[1] != tag || header[2] != !tag {
+        let inverse = !tag;
+        return Err(Error::UsbTmc(format!(
+            "bulk-in bTag mismatch: expected {tag}={inverse}, got {}/{}",
+            header.get(1).copied().unwrap_or(0),
+            header.get(2).copied().unwrap_or(0)
+        )));
+    }
+    Ok(())
+}
+
 /// Return the end offset of a bulk-in payload, rejecting a short transfer.
 ///
 /// `declared` is the payload length from the header and `filled` is how many
@@ -207,6 +224,10 @@ mod real {
                                 buf[0]
                             )));
                         }
+                        // The device must echo the bTag/bTagInverse of the
+                        // request; a mismatch means this header answers a
+                        // stale, duplicated or misordered transfer.
+                        validate_btag_echo(&buf, tag)?;
                         let declared =
                             u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]) as usize;
                         // The buffer is only HEADER_LEN + MAX_TRANSFER long, so
@@ -340,6 +361,59 @@ mod tests {
             payload.len()
         );
         assert_eq!(message[8] & EOM, EOM);
+    }
+
+    #[test]
+    fn test_bulk_in_btag_echo_is_validated() {
+        let tag = 42u8;
+
+        // A correct bulk-in header echoes both bTag and its inverse.
+        let mut header = vec![MSG_REQUEST_DEV_DEP_MSG_IN, tag, !tag, 0];
+        header.extend_from_slice(&(MAX_TRANSFER as u32).to_le_bytes());
+        header.push(EOM);
+        header.extend_from_slice(&[0, 0, 0]);
+        assert_eq!(header.len(), HEADER_LEN);
+        assert!(validate_btag_echo(&header, tag).is_ok());
+
+        // A stale or duplicated response carries the wrong tag.
+        let stale = vec![
+            MSG_REQUEST_DEV_DEP_MSG_IN,
+            tag.wrapping_sub(1),
+            !tag.wrapping_sub(1),
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ];
+        match validate_btag_echo(&stale, tag) {
+            Err(Error::UsbTmc(message)) => assert!(message.contains("bTag mismatch")),
+            other => panic!("expected Error::UsbTmc, got {other:?}"),
+        }
+
+        // A wrong bTagInverse is rejected even when bTag matches.
+        let bad_inverse = vec![
+            MSG_REQUEST_DEV_DEP_MSG_IN,
+            tag,
+            tag,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ];
+        assert!(validate_btag_echo(&bad_inverse, tag).is_err());
+
+        // A header too short to carry the tag cannot be verified.
+        assert!(validate_btag_echo(&header[..2], tag).is_err());
     }
 
     #[test]

@@ -84,7 +84,10 @@ pub fn run(
     mut on_progress: impl FnMut(usize, f64),
 ) -> Result<BenchmarkReport> {
     let start = Instant::now();
-    let mut samples: Vec<f64> = Vec::with_capacity(options.iterations);
+    // Clamp the preallocation: `iterations` comes straight from the CLI
+    // (`--count`), and `Vec::with_capacity` on a bogus huge value panics with
+    // `capacity overflow` (or aborts on OOM) before the run even starts.
+    let mut samples: Vec<f64> = Vec::with_capacity(options.iterations.min(1024));
     let mut failures = 0usize;
     let mut consecutive_failures = 0usize;
     let mut bytes_received = 0usize;

@@ -133,9 +133,14 @@ fn parse_ihex(data: &str) -> std::result::Result<Vec<(u32, Vec<u8>)>, String> {
         if line.is_empty() || !line.starts_with(':') {
             continue;
         }
-        let bytes = (2..line.len())
+        // Hex bytes start at index 1, right after the `':'` record mark.
+        // Valid records hold an even number of hex digits; ignore a trailing
+        // odd digit instead of slicing past the end of the line.
+        let hex = &line[1..];
+        let hex = &hex[..hex.len() - hex.len() % 2];
+        let bytes = (0..hex.len())
             .step_by(2)
-            .map(|i| u8::from_str_radix(&line[i..i + 2], 16).map_err(|e| e.to_string()))
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).map_err(|e| e.to_string()))
             .collect::<std::result::Result<Vec<u8>, _>>()?;
         if bytes.len() < 5 {
             continue;
@@ -530,4 +535,43 @@ pub fn enumerate() -> Vec<UsbDeviceInfo> {
     }
 
     devices
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_ihex;
+
+    #[test]
+    fn parses_multi_record_ihx() {
+        let ihx = concat!(
+            ":020000040800F2\n",   // extended segment address: base 0x08000000
+            ":04000000DEADBEEFA2", // data at 0x08000000
+            "\n",
+            ":040010001122334442", // data at 0x08000010
+            "\n",
+            ":00000001FF\n", // EOF record
+        );
+        assert_eq!(
+            parse_ihex(ihx).unwrap(),
+            vec![
+                (0x0800_0000, vec![0xDE, 0xAD, 0xBE, 0xEF]),
+                (0x0800_0010, vec![0x11, 0x22, 0x33, 0x44]),
+            ]
+        );
+    }
+
+    #[test]
+    fn stops_at_eof_record() {
+        let ihx = concat!(
+            ":00000001FF\n",
+            ":040000000000000000\n", // after EOF: ignored
+        );
+        assert_eq!(parse_ihex(ihx).unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn truncated_line_is_not_a_panic() {
+        // Odd digit count (missing the final checksum nibble).
+        assert!(parse_ihex(":020000040800F\n").is_ok());
+    }
 }

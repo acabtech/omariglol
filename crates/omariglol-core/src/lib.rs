@@ -49,6 +49,7 @@
 pub mod autoscale;
 pub mod benchmark;
 pub mod connection;
+pub mod daq;
 pub mod device;
 pub mod discovery;
 pub mod discovery_engine;

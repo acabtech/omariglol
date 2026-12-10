@@ -45,6 +45,12 @@ pub enum Error {
     #[error("USB error: {0}")]
     Usb(String),
 
+    /// DAQ device error, carrying the NI-DAQmx-compatible error code where
+    /// one exists (negative `-500x` range for omariglol/librenidaq's own
+    /// conditions, NI's `-200xxx` codes for validation surfaces).
+    #[error("DAQ error {code}: {message}")]
+    Daq { code: i32, message: String },
+
     #[error("USBTMC protocol error: {0}")]
     UsbTmc(String),
 
@@ -72,6 +78,7 @@ impl Error {
             // libusb reports a bulk/control timeout as a plain error string, so
             // classify it by message. The USB layer always spells it "timeout".
             Error::Usb(msg) | Error::UsbTmc(msg) => msg.to_ascii_lowercase().contains("timeout"),
+            Error::Daq { message, .. } => message.to_ascii_lowercase().contains("timeout"),
             _ => false,
         }
     }

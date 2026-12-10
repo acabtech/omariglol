@@ -59,6 +59,20 @@ All feature-gated like the existing `usb` feature:
 | 3 | Discovery + driver + scripting bindings | device shows up in `riglol discover` |
 | 4 | GUI/plugin surfaces, packaging/doctor | — |
 
+**Status (2026-12-11): phase 1 shipped for AO on-demand.**
+`crates/omariglol-core/src/daq/` exists behind the `daq` cargo feature
+(default on), and the CLI has `riglol daq list` / `riglol daq set
+<ao0|ao1> <volts>`. The gate passed: the same six-write sequence driven
+through the Rust backend and through librenidaq's C shim produced
+byte-identical wire traffic (evidence in librenidaq's artifacts,
+`round10-riglol.pcapng` vs `round10-conformance.pcapng`).
+
+One deviation from the original plan: instead of a `Transport::Daq` variant
+on the SCPI `Target`/`Session` machinery, the DAQ backend stands beside it
+— the USB-6009 is not an SCPI instrument, and a `Target` whose address is
+an `IpAddr` would be a lie. A proper discovery/target story comes with
+phase 3. AI, digital, and counter ports remain for phase 1/2 follow-ups.
+
 The byte-match gates keep the clean-room rule intact: nothing enters the
 Rust core that was not already proven by committed librenidaq captures.
 The full librenidaq-side view:

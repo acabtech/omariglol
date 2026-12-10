@@ -13,6 +13,9 @@ default = []
 # Enable the USBTMC / SUMP USB backend. Off by default so the core still builds
 # (and CI still passes) on machines without the libusb-1.0 system library.
 usb = ["dep:rusb"]
+# Enable the DAQ backends (NI USB-6009 via the librenidaq frame grammar).
+# Independent of `usb` so each backend can be excluded separately.
+daq = ["dep:rusb"]
 
 [dependencies]
 serde = { workspace = true }

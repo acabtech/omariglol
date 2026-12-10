@@ -102,6 +102,10 @@ pub enum Command {
 
     /// List and inspect instruments attached over USB.
     Usb(UsbArgs),
+
+    /// Drive a NI USB-6009 data-acquisition device (via librenidaq's
+    /// verified grammar).
+    Daq(DaqArgs),
 }
 
 #[derive(Debug, Args)]
@@ -484,6 +488,7 @@ fn main() -> anyhow::Result<()> {
         Command::Measure(args) => cmd_measure(args),
         Command::Autoscale(args) => cmd_autoscale(args),
         Command::Usb(args) => cmd_usb(args),
+        Command::Daq(args) => cmd_daq(args),
     }
 }
 
@@ -1082,6 +1087,90 @@ fn cmd_usb(args: UsbArgs) -> anyhow::Result<()> {
                     );
                 }
             }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Args)]
+pub struct DaqArgs {
+    #[command(subcommand)]
+    pub command: DaqCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DaqCommand {
+    /// List attached USB-6009 devices.
+    List {
+        /// Emit JSON instead of a table.
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Set an analog output to a voltage.
+    Set {
+        /// Output channel: `ao0` or `ao1` (also accepts `0`/`1`).
+        #[arg(value_parser = parse_ao_channel)]
+        channel: u8,
+
+        /// Voltage to output, within the device's [0, 5] V envelope.
+        volts: f64,
+    },
+}
+
+/// Accept `ao0`/`ao1` as well as bare `0`/`1` for the AO channel argument.
+fn parse_ao_channel(value: &str) -> anyhow::Result<u8> {
+    let name = value.trim().to_ascii_lowercase();
+    let num = name.strip_prefix("ao").unwrap_or(&name);
+    match num {
+        "0" | "1" => Ok(num.parse()?),
+        _ => Err(anyhow::anyhow!(
+            "invalid AO channel {value:?} (expected ao0 or ao1)"
+        )),
+    }
+}
+
+fn cmd_daq(args: DaqArgs) -> anyhow::Result<()> {
+    match args.command {
+        DaqCommand::List { json } => {
+            let devices: Vec<_> = omariglol_core::daq::enumerate()
+                .into_iter()
+                .map(|(bus, address, serial)| {
+                    serde_json::json!({
+                        "id": format!("{:04x}:{:04x}", omariglol_core::daq::USB_6009_ID.0,
+                                      omariglol_core::daq::USB_6009_ID.1),
+                        "bus": bus,
+                        "address": address,
+                        "serial": serial,
+                        "device": "NI USB-6009",
+                    })
+                })
+                .collect();
+            if json {
+                println!("{}", serde_json::to_string_pretty(&devices)?);
+            } else if devices.is_empty() {
+                println!("no USB-6009 found (rebuild with the `daq` feature to enumerate)");
+            } else {
+                println!(
+                    "{:<10} {:<4} {:<5} {:<12} DEVICE",
+                    "ID", "BUS", "ADDR", "SERIAL"
+                );
+                for d in &devices {
+                    println!(
+                        "{:<10} {:<4} {:<5} {:<12} {}",
+                        d["id"].as_str().unwrap_or_default(),
+                        d["bus"],
+                        d["address"],
+                        d["serial"].as_str().unwrap_or("-"),
+                        d["device"].as_str().unwrap_or_default(),
+                    );
+                }
+            }
+        }
+        DaqCommand::Set { channel, volts } => {
+            let mut dev = omariglol_core::daq::Usb6009::open()?;
+            let code = dev.set_ao(channel, volts)?;
+            println!("ao{channel} set to {volts} V (DAC code 0x{code:04x})");
         }
     }
     Ok(())

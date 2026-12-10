@@ -1,0 +1,385 @@
+//! NI USB-6009 backend — a Rust port of librenidaq's verified transport.
+//!
+//! The frame grammar and every command template come from
+//! [librenidaq](https://github.com/brrrassica/librenidaq)
+//! (`src/usb6009.c`), which derived them exclusively from committed usbmon
+//! captures of NI-DAQmx driving the device and verified them byte-identical
+//! to NI's traffic round by round. Nothing here invents a new wire fact;
+//! the conformance gate is that this port's frames are byte-identical to
+//! librenidaq's on the same actions (round-10 evidence).
+//!
+//! Round 10 scope: open/settle and on-demand analog-output writes. AI,
+//! digital, and counters land with later rounds.
+
+use std::time::Duration;
+
+use rusb::{Context, DeviceHandle, UsbContext};
+
+use crate::error::{Error, Result};
+
+/// USB ID of the NI USB-6009.
+pub const USB_6009_ID: (u16, u16) = (0x3923, 0x717b);
+
+/// The single vendor interface on the device.
+const INTERFACE: u8 = 0;
+
+/// Bulk endpoint 1 OUT — the framed command channel.
+const EP1_OUT: u8 = 0x01;
+/// Bulk endpoint 1 IN — ACKs and framed responses.
+const EP1_IN: u8 = 0x81;
+
+/// Wire timeout observed well above any device latency in the captures.
+const CMD_TIMEOUT: Duration = Duration::from_millis(1000);
+
+/// Bulk EP1 max packet size (full-speed device).
+const EP1_MAX_PACKET: usize = 64;
+
+/// The settle librenidaq applies after claiming the interface: an AO
+/// on-demand write issued immediately after claim is ignored by the device
+/// (NI's driver masks the same quirk with its multi-second EEPROM
+/// calibration sweep at open).
+const OPEN_SETTLE: Duration = Duration::from_millis(300);
+
+/// Standard ACK payload from the captures: `01 00 00 00 00 02`.
+const ACK_PAYLOAD: [u8; 6] = [0x01, 0x00, 0x00, 0x00, 0x00, 0x02];
+
+/// librenidaq error codes this backend reproduces verbatim.
+const ERR_BAD_ARGS: i32 = -5001;
+const ERR_DEVICE_UNAVAILABLE: i32 = -5002;
+const ERR_UNEXPECTED_ACK: i32 = -5005;
+const ERR_INVALID_VALUE: i32 = -200077;
+
+/// The device's AO range envelope, enforced lazily at the first write like
+/// NI-DAQmx on this device (`DAQmx_AO_Max` must be within [0, 5]).
+pub const AO_MAX_ENVELOPE: (f64, f64) = (0.0, 5.0);
+
+/// An open, settled USB-6009, ready for framed commands.
+pub struct Usb6009 {
+    handle: DeviceHandle<Context>,
+    #[allow(dead_code)] // reattach on Drop, like the USBTMC backend
+    detached_kernel_driver: bool,
+}
+
+impl std::fmt::Debug for Usb6009 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Usb6009").finish_non_exhaustive()
+    }
+}
+
+/// Enumerate attached USB-6009 devices (serial number when readable).
+///
+/// Without the `daq` feature this is always empty.
+pub fn enumerate() -> Vec<(u8, u8, Option<String>)> {
+    #[cfg(feature = "daq")]
+    {
+        let mut found = Vec::new();
+        if let Ok(context) = Context::new()
+            && let Ok(devices) = context.devices()
+        {
+            for device in devices.iter() {
+                let Ok(descriptor) = device.device_descriptor() else {
+                    continue;
+                };
+                if descriptor.vendor_id() != USB_6009_ID.0
+                    || descriptor.product_id() != USB_6009_ID.1
+                {
+                    continue;
+                }
+                let serial = device
+                    .open()
+                    .ok()
+                    .and_then(|h| h.read_serial_number_string_ascii(&descriptor).ok())
+                    .map(|s| {
+                        s.chars()
+                            .filter(|c| !c.is_control())
+                            .collect::<String>()
+                            .trim()
+                            .to_string()
+                    });
+                found.push((device.bus_number(), device.address(), serial));
+            }
+        }
+        found
+    }
+    #[cfg(not(feature = "daq"))]
+    {
+        Vec::new()
+    }
+}
+
+impl Usb6009 {
+    /// Open the first attached USB-6009, claim its interface and settle.
+    ///
+    /// Fails with `DAQ error -5002` when no device is present or it cannot
+    /// be claimed (busy — a VM passthrough or another librenidaq program).
+    pub fn open() -> Result<Self> {
+        let context = Context::new().map_err(|err| Error::Usb(err.to_string()))?;
+        let devices = context
+            .devices()
+            .map_err(|err| Error::Usb(err.to_string()))?;
+
+        for device in devices.iter() {
+            let Ok(descriptor) = device.device_descriptor() else {
+                continue;
+            };
+            if descriptor.vendor_id() != USB_6009_ID.0 || descriptor.product_id() != USB_6009_ID.1 {
+                continue;
+            }
+            let handle = device.open().map_err(|err| Error::Daq {
+                code: ERR_DEVICE_UNAVAILABLE,
+                message: format!(
+                    "USB-6009 found on bus {} address {} but cannot be opened: {err} \
+                         (check udev permissions)",
+                    device.bus_number(),
+                    device.address()
+                ),
+            })?;
+
+            let mut detached_kernel_driver = false;
+            if handle.kernel_driver_active(INTERFACE).unwrap_or(false) {
+                handle
+                    .detach_kernel_driver(INTERFACE)
+                    .map_err(|err| Error::Usb(err.to_string()))?;
+                detached_kernel_driver = true;
+            }
+            handle
+                .claim_interface(INTERFACE)
+                .map_err(|err| Error::Daq {
+                    code: ERR_DEVICE_UNAVAILABLE,
+                    message: format!(
+                        "USB-6009 interface {INTERFACE} cannot be claimed: {err} \
+                         (the device is busy — a VM passthrough or another DAQ program \
+                         is holding it)"
+                    ),
+                })?;
+
+            // The settle quirk (see OPEN_SETTLE): writes issued right after
+            // claim are swallowed by the device.
+            std::thread::sleep(OPEN_SETTLE);
+
+            return Ok(Self {
+                handle,
+                detached_kernel_driver,
+            });
+        }
+
+        Err(Error::Daq {
+            code: ERR_DEVICE_UNAVAILABLE,
+            message: "no NI USB-6009 (3923:717b) attached".to_string(),
+        })
+    }
+
+    /// Write `volts` to analog output `channel` (0 or 1) and return the
+    /// DAC code that was sent.
+    ///
+    /// Enforces the device's [0, 5] envelope on the requested value with
+    /// NI's `-200077`, like librenidaq's lazy `DAQmx_AO_Max` check.
+    pub fn set_ao(&mut self, channel: u8, volts: f64) -> Result<u16> {
+        let (lo, hi) = AO_MAX_ENVELOPE;
+        if !(lo..=hi).contains(&volts) {
+            return Err(Error::Daq {
+                code: ERR_INVALID_VALUE,
+                message: format!("value {volts} outside the AO range [{lo}, {hi}] (DAQmx_AO_Max)"),
+            });
+        }
+        let code = ao_code_from_volts(volts);
+        self.ao_write_raw(channel, code)?;
+        Ok(code)
+    }
+
+    /// Send the captured on-demand AO write template for `channel`.
+    pub fn ao_write_raw(&mut self, channel: u8, code: u16) -> Result<()> {
+        if channel > 1 {
+            return Err(Error::Daq {
+                code: ERR_BAD_ARGS,
+                message: format!("AO channel {channel} out of range (this device has ao0/ao1)"),
+            });
+        }
+        // Captured template (librenidaq src/usb6009.c):
+        //   01 0e 02 21 [chan u16 BE] [code u16 BE] 00 00
+        let payload = ao_write_payload(channel, code);
+        self.cmd(&payload)
+    }
+
+    /// Send one framed command and expect the standard ACK.
+    fn cmd(&mut self, payload: &[u8]) -> Result<()> {
+        let frame = frame_encode(payload);
+        self.handle
+            .write_bulk(EP1_OUT, &frame, CMD_TIMEOUT)
+            .map_err(|err| Error::Daq {
+                code: ERR_DEVICE_UNAVAILABLE,
+                message: format!("bulk OUT failed: {err}"),
+            })
+            .and_then(|n| {
+                if n == frame.len() {
+                    Ok(())
+                } else {
+                    Err(Error::Daq {
+                        code: ERR_DEVICE_UNAVAILABLE,
+                        message: format!("bulk OUT short write ({n} of {} bytes)", frame.len()),
+                    })
+                }
+            })?;
+
+        let ack = self.recv_framed()?;
+        if ack.len() < ACK_PAYLOAD.len() || ack[..ACK_PAYLOAD.len()] != ACK_PAYLOAD {
+            return Err(Error::Daq {
+                code: ERR_UNEXPECTED_ACK,
+                message: format!(
+                    "unexpected ACK {ack:02x?} (expected {}..)",
+                    ACK_PAYLOAD.as_hex()
+                ),
+            });
+        }
+        Ok(())
+    }
+
+    /// Read one framed response on EP1 IN, verifying the length header and
+    /// returning its payload.
+    fn recv_framed(&mut self) -> Result<Vec<u8>> {
+        let mut frame = vec![0u8; EP1_MAX_PACKET];
+        let n = self
+            .handle
+            .read_bulk(EP1_IN, &mut frame, CMD_TIMEOUT)
+            .map_err(|err| Error::Daq {
+                code: ERR_DEVICE_UNAVAILABLE,
+                message: format!("bulk IN failed: {err}"),
+            })?;
+        frame.truncate(n);
+        frame_decode(&frame).ok_or_else(|| Error::Daq {
+            code: ERR_UNEXPECTED_ACK,
+            message: "response frame does not match the captured grammar".to_string(),
+        })
+    }
+}
+
+impl Drop for Usb6009 {
+    fn drop(&mut self) {
+        let _ = self.handle.release_interface(INTERFACE);
+        if self.detached_kernel_driver {
+            let _ = self.handle.attach_kernel_driver(INTERFACE);
+        }
+    }
+}
+
+/// Encode a payload into the captured frame grammar:
+/// `[u16 flags=1][u16 total][u16 total-4][payload]`, all big-endian.
+///
+/// Public for the conformance tests that gate the Rust port against
+/// librenidaq's bytes.
+pub fn frame_encode(payload: &[u8]) -> Vec<u8> {
+    let total = 6 + payload.len();
+    let mut frame = Vec::with_capacity(total);
+    frame.extend_from_slice(&[0x00, 0x01]); // flags
+    frame.extend_from_slice(&(total as u16).to_be_bytes());
+    frame.extend_from_slice(&((total - 4) as u16).to_be_bytes());
+    frame.extend_from_slice(payload);
+    frame
+}
+
+/// Decode a framed response, returning its payload — or `None` when the
+/// header does not match the captured grammar.
+pub fn frame_decode(frame: &[u8]) -> Option<Vec<u8>> {
+    if frame.len() < 6 {
+        return None;
+    }
+    let total = u16::from_be_bytes([frame[2], frame[3]]) as usize;
+    let len2 = u16::from_be_bytes([frame[4], frame[5]]) as usize;
+    if total != frame.len() || len2 != total - 4 || total < 6 {
+        return None;
+    }
+    Some(frame[6..].to_vec())
+}
+
+/// The captured AO on-demand write payload:
+/// `01 0e 02 21 [chan u16 BE] [code u16 BE] 00 00`.
+pub fn ao_write_payload(channel: u8, code: u16) -> [u8; 10] {
+    [
+        0x01,
+        0x0e,
+        0x02,
+        0x21,
+        0x00,
+        channel,
+        (code >> 8) as u8,
+        (code & 0xff) as u8,
+        0x00,
+        0x00,
+    ]
+}
+
+/// The librenidaq empirical volts→DAC-code model (ao0 captured pairs fit
+/// `code = 813.25*V - 9.25`): round half away from zero into a 16-bit
+/// two's-complement word.
+pub fn ao_code_from_volts(volts: f64) -> u16 {
+    const SLOPE: f64 = 813.25;
+    const OFFSET: f64 = -9.25;
+    let c = (SLOPE * volts + OFFSET).clamp(-32768.0, 32767.0);
+    // Rounding is half away from zero (librenidaq's C cast idiom), which
+    // is why this is not a plain `.round()`.
+    let rounded = if c < 0.0 { c - 0.5 } else { c + 0.5 };
+    (rounded as i32 as i16) as u16
+}
+
+/// Helper trait for hex-formatting the ACK in error messages.
+trait HexSlice {
+    fn as_hex(&self) -> String;
+}
+
+impl HexSlice for [u8] {
+    fn as_hex(&self) -> String {
+        self.iter().map(|b| format!("{b:02x}")).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The frames librenidaq (and NI-DAQmx before it) put on the wire for
+    /// the round-2 captured AO sequence — the byte-match gate for this port.
+    #[test]
+    fn test_frame_grammar_matches_librenidaq() {
+        // Header: flags=1, total=16, total-4=12.
+        assert_eq!(
+            frame_encode(&ao_write_payload(0, 0x07e8)),
+            vec![
+                0x00, 0x01, 0x00, 0x10, 0x00, 0x0c, 0x01, 0x0e, 0x02, 0x21, 0x00, 0x00, 0x07, 0xe8,
+                0x00, 0x00
+            ]
+        );
+        // Channel and code words are big-endian.
+        assert_eq!(
+            ao_write_payload(1, 0x0c99),
+            [0x01, 0x0e, 0x02, 0x21, 0x00, 0x01, 0x0c, 0x99, 0x00, 0x00]
+        );
+    }
+
+    /// Captured volts→code pairs from the round-2 captures:
+    /// 0 V→`fff7`, 1 V→`0324`, 2.5 V→`07e8`, 5 V→`0fd9`; ao1 @ 4 V→`0c99`.
+    #[test]
+    fn test_ao_code_model_matches_captures() {
+        assert_eq!(ao_code_from_volts(0.0), 0xfff7);
+        assert_eq!(ao_code_from_volts(1.0), 0x0324);
+        assert_eq!(ao_code_from_volts(2.5), 0x07e8);
+        assert_eq!(ao_code_from_volts(5.0), 0x0fd9);
+    }
+
+    #[test]
+    fn test_frame_decode_roundtrip() {
+        let payload = ao_write_payload(0, 2024);
+        let frame = frame_encode(&payload);
+        assert_eq!(frame_decode(&frame).as_deref(), Some(&payload[..]));
+        assert_eq!(frame_decode(&frame[..5]), None, "truncated");
+        // Corrupt the length word.
+        let mut bad = frame.clone();
+        bad[3] = 0x11;
+        assert_eq!(frame_decode(&bad), None, "total mismatch");
+    }
+
+    #[test]
+    fn test_code_model_clamps() {
+        assert_eq!(ao_code_from_volts(-100.0), 0x8000);
+        assert_eq!(ao_code_from_volts(100.0), 0x7fff);
+    }
+}

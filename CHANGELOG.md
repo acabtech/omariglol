@@ -6,6 +6,18 @@ semantic versioning.
 
 ## [Unreleased]
 
+### Added
+
+- **First DAQ backend: NI USB-6009.** A feature-gated `daq` module in
+  `omariglol-core` (`crates/omariglol-core/src/daq/`), a Rust port of
+  [librenidaq](https://github.com/brrrassica/librenidaq)'s verified USB-6009
+  frame grammar (clean-room, byte-identical to NI-DAQmx against committed
+  captures). Shipped for on-demand analog output: `riglol daq list` and
+  `riglol daq set ao0|ao1 <volts>` (with the device's lazy [0, 5] envelope
+  and NI-compatible error codes). Gate: the same six-write sequence through
+  the Rust backend and librenidaq's C shim produced byte-identical usbmon
+  captures.
+
 ## [0.1.8] — 2026-11-17
 
 Redesigned desktop and plugin UI, USB backend hardening, and the two reported

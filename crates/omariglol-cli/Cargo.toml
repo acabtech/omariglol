@@ -13,10 +13,11 @@ name = "riglol"
 path = "src/main.rs"
 
 [features]
-default = ["usb"]
+default = ["usb", "daq"]
 # USB (USBTMC) support, forwarded to the core. Disable with
 # `--no-default-features` on machines without libusb-1.0.
 usb = ["omariglol-core/usb"]
+daq = ["omariglol-core/daq"]
 
 [dependencies]
 omariglol-core = { workspace = true }

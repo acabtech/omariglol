@@ -1120,6 +1120,43 @@ pub enum DaqCommand {
     /// Take one on-demand analog-input reading (ai0, the captured
     /// single-channel template) and print the ADC code and volts.
     Read,
+
+    /// Digital I/O on port0: read or write the 8-line port, or set its
+    /// direction mask.
+    Dio {
+        #[command(subcommand)]
+        command: DaqDioCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DaqDioCommand {
+    /// Read the whole 8-line port (line masking is host-side).
+    Read,
+
+    /// Drive the output lines of the port.
+    Write {
+        /// Byte value to write (decimal or 0x-hex).
+        #[arg(value_parser = parse_u8)]
+        value: u8,
+    },
+
+    /// Set the direction mask: bit i = line i is an output.
+    Dir {
+        /// Direction mask (decimal or 0x-hex); 0xff = all 8 lines output.
+        #[arg(value_parser = parse_u8)]
+        mask: u8,
+    },
+}
+
+/// Accept decimal or `0x`-prefixed hex for byte-valued DIO arguments.
+fn parse_u8(value: &str) -> anyhow::Result<u8> {
+    let v = value.trim();
+    if let Some(hex) = v.strip_prefix("0x").or_else(|| v.strip_prefix("0X")) {
+        Ok(u8::from_str_radix(hex, 16)?)
+    } else {
+        Ok(v.parse()?)
+    }
 }
 
 /// Accept `ao0`/`ao1` as well as bare `0`/`1` for the AO channel argument.
@@ -1184,6 +1221,23 @@ fn cmd_daq(args: DaqArgs) -> anyhow::Result<()> {
                 "ai0 = {volts:.4} V (ADC code {code:#06x}, signed {})",
                 code as i16
             );
+        }
+        DaqCommand::Dio { command } => {
+            let mut dev = omariglol_core::daq::Usb6009::open()?;
+            match command {
+                DaqDioCommand::Read => {
+                    let value = dev.dio_read_port()?;
+                    println!("port0 = 0x{value:02x} ({value})");
+                }
+                DaqDioCommand::Write { value } => {
+                    dev.dio_write_port(value)?;
+                    println!("port0 wrote 0x{value:02x}");
+                }
+                DaqDioCommand::Dir { mask } => {
+                    dev.dio_set_dir(mask)?;
+                    println!("port0 direction mask 0x{mask:02x} (1 = output)");
+                }
+            }
         }
     }
     Ok(())

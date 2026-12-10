@@ -59,22 +59,26 @@ All feature-gated like the existing `usb` feature:
 | 3 | Discovery + driver + scripting bindings | device shows up in `riglol discover` |
 | 4 | GUI/plugin surfaces, packaging/doctor | — |
 
-**Status (2026-12-11): phase 1 shipped for AO and AI on-demand.**
+**Status (2026-12-11): phase 1 shipped for AO, AI and DIO on demand.**
 `crates/omariglol-core/src/daq/` exists behind the `daq` cargo feature
 (default on), and the CLI has `riglol daq list`, `riglol daq set
-<ao0|ao1> <volts>`, and `riglol daq read` (one on-demand ai0 reading,
-printed as volts + raw ADC code). The AO gate passed in round 10; the
+<ao0|ao1> <volts>`, `riglol daq read` (one on-demand ai0 reading,
+printed as volts + raw ADC code), and `riglol daq dio
+read|write|dir` (digital port0). The AO gate passed in round 10; the
 AI gate passed in round 11 (`tools/conformance.py --ai N` on the
 librenidaq side): 95 EP1 frames byte-identical across the two backends,
-EP2 ADC codes within loopback noise. The AI template's ARM frame
-(`00 14 02 03`) gets no EP1 ACK — its response is the 2-byte ADC result
-itself on EP2 IN, exactly as librenidaq captured it.
+EP2 ADC codes within loopback noise. The DIO gate passed in round 12
+(`tools/conformance.py --dio`): 12 EP1 frames byte-identical,
+including the extended read ACK carrying the port value. The AI
+template's ARM frame (`00 14 02 03`) gets no EP1 ACK — its response is
+the 2-byte ADC result itself on EP2 IN, exactly as librenidaq captured
+it.
 
 One deviation from the original plan: instead of a `Transport::Daq` variant
 on the SCPI `Target`/`Session` machinery, the DAQ backend stands beside it
 — the USB-6009 is not an SCPI instrument, and a `Target` whose address is
 an `IpAddr` would be a lie. A proper discovery/target story comes with
-phase 3. Digital and counter ports remain for phase-1/2 follow-ups.
+phase 3. The counter port remains for phase-1/2 follow-ups.
 
 The byte-match gates keep the clean-room rule intact: nothing enters the
 Rust core that was not already proven by committed librenidaq captures.

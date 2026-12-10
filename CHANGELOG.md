@@ -24,6 +24,15 @@ semantic versioning.
   Gate: `tools/conformance.py --ai N` on the librenidaq side — 95 EP1
   frames byte-identical across the two backends, ADC codes within
   loopback noise.
+- **Digital I/O on the USB-6009** (`riglol daq dio read|write|dir`): the
+  captured port0 primitives ported to Rust (`dio_read_port`,
+  `dio_write_port`, `dio_set_dir`). The read response is the extended
+  10-byte ACK carrying the whole-port value at byte 8 (line masking stays
+  host-side); write and direction use the standard ACK. Gate:
+  `tools/conformance.py --dio` on the librenidaq side drives direction
+  `ff` → write `0f` → read → write `a5` → read → direction `f0` (all lines
+  output during reads, so read-back is deterministic) — 12 EP1 frames
+  byte-identical across the two backends.
 
 ## [0.1.8] — 2026-11-17
 

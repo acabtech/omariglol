@@ -10,7 +10,8 @@
 //!
 //! Round 10 scope: open/settle and on-demand analog-output writes. Round 11
 //! adds the AI on-demand read (16-command template + ARM + 2-byte EP2
-//! result). Digital and counters land with later rounds.
+//! result). Round 12 adds the digital I/O port (read/write/direction on
+//! port0). Counters land with a later round.
 
 use std::time::Duration;
 
@@ -94,6 +95,11 @@ const AI_ONDEMAND_POST: [[u8; 6]; 4] = [
     [0x01, 0x0c, 0x02, 0x03, 0x00, 0x00],
     [0x01, 0x0d, 0x02, 0x00, 0x00, 0x00],
 ];
+
+/// The captured DIO port-read payload (`dio.pcapng` frame 1616). The
+/// response is the extended 10-byte ACK `01 00 00 00 00 02 00 03 <V8> 00`
+/// carrying the whole-port value at byte 8 (line masking is host-side).
+const DIO_READ: [u8; 10] = [0x01, 0x0e, 0x02, 0x10, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00];
 
 /// Empirical code→volts fit for the on-demand template, measured by
 /// librenidaq driving ao0 through its transport and reading ai0 through the
@@ -319,6 +325,42 @@ impl Usb6009 {
         Ok(ai_volts_from_code(code))
     }
 
+    /// Read the whole 8-line digital port (port0) and return the raw byte.
+    ///
+    /// Line masking is host-side, exactly like librenidaq: the device
+    /// always reports all 8 lines. Reading lines configured as outputs
+    /// returns the driven value.
+    pub fn dio_read_port(&mut self) -> Result<u8> {
+        self.send_framed(&DIO_READ)?;
+        let ack = self.recv_framed()?;
+        // Extended ACK: standard 6-byte ACK + status `00 03` + value byte.
+        if ack.len() < 9
+            || ack[..ACK_PAYLOAD.len()] != ACK_PAYLOAD
+            || ack[6] != 0x00
+            || ack[7] != 0x03
+        {
+            return Err(Error::Daq {
+                code: ERR_UNEXPECTED_ACK,
+                message: format!(
+                    "unexpected DIO read ACK {ack:02x?} (expected {} 00 03 <value>)",
+                    ACK_PAYLOAD.as_hex()
+                ),
+            });
+        }
+        Ok(ack[8])
+    }
+
+    /// Drive the output lines of the digital port with `value`.
+    pub fn dio_write_port(&mut self, value: u8) -> Result<()> {
+        self.cmd(&dio_write_payload(value))
+    }
+
+    /// Set the port direction mask: bit i = line i is an output
+    /// (`0xff` = all 8 lines out, `0xf0` = lines 4-7 out / 0-3 in).
+    pub fn dio_set_dir(&mut self, dirmask: u8) -> Result<()> {
+        self.cmd(&dio_dir_payload(dirmask))
+    }
+
     /// Send one framed command and expect the standard ACK.
     fn cmd(&mut self, payload: &[u8]) -> Result<()> {
         let frame = frame_encode(payload);
@@ -408,6 +450,22 @@ pub fn ao_write_payload(channel: u8, code: u16) -> [u8; 10] {
         (code & 0xff) as u8,
         0x00,
         0x00,
+    ]
+}
+
+/// The captured DIO port-write payload (`dio.pcapng` frame 1628): the value
+/// sits at byte 11 of `01 0f 02 10 00 00 00 03 00 00 03 <V8> 00 00`.
+fn dio_write_payload(value: u8) -> [u8; 14] {
+    [
+        0x01, 0x0f, 0x02, 0x10, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, value, 0x00, 0x00,
+    ]
+}
+
+/// The captured DIO direction payload (`dio.pcapng` frame 1624): the mask
+/// sits at byte 8 of `01 12 02 10 00 00 00 04 <M8> 00 00 04 00 00`.
+fn dio_dir_payload(dirmask: u8) -> [u8; 14] {
+    [
+        0x01, 0x12, 0x02, 0x10, 0x00, 0x00, 0x00, 0x04, dirmask, 0x00, 0x00, 0x04, 0x00, 0x00,
     ]
 }
 
@@ -517,6 +575,36 @@ mod tests {
         assert_eq!(AI_ONDEMAND_ARM[..4], [0x00, 0x14, 0x02, 0x03]);
         assert_eq!(AI_ONDEMAND_ARM[9], 0x01);
         assert_eq!(frame_encode(&AI_ONDEMAND_ARM).len(), 16);
+    }
+
+    /// The DIO frames pinned against the committed `dio.pcapng` captures
+    /// (frames 1616/1628/1624): identical payloads and header lengths.
+    #[test]
+    fn test_dio_frames_match_captures() {
+        // frame 1616: port read
+        assert_eq!(
+            frame_encode(&DIO_READ),
+            vec![
+                0x00, 0x01, 0x00, 0x10, 0x00, 0x0c, 0x01, 0x0e, 0x02, 0x10, 0x00, 0x00, 0x00, 0x03,
+                0x00, 0x00
+            ]
+        );
+        // frame 1628: write 0x0f
+        assert_eq!(
+            frame_encode(&dio_write_payload(0x0f)),
+            vec![
+                0x00, 0x01, 0x00, 0x14, 0x00, 0x10, 0x01, 0x0f, 0x02, 0x10, 0x00, 0x00, 0x00, 0x03,
+                0x00, 0x00, 0x03, 0x0f, 0x00, 0x00
+            ]
+        );
+        // frame 1624: direction mask 0xff
+        assert_eq!(
+            frame_encode(&dio_dir_payload(0xff)),
+            vec![
+                0x00, 0x01, 0x00, 0x14, 0x00, 0x10, 0x01, 0x12, 0x02, 0x10, 0x00, 0x00, 0x00, 0x04,
+                0xff, 0x00, 0x00, 0x04, 0x00, 0x00
+            ]
+        );
     }
 
     /// The librenidaq measured code→volts fit: slope 1571.227 codes/V with

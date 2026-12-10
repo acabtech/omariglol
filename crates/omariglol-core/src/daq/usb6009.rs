@@ -8,8 +8,9 @@
 //! the conformance gate is that this port's frames are byte-identical to
 //! librenidaq's on the same actions (round-10 evidence).
 //!
-//! Round 10 scope: open/settle and on-demand analog-output writes. AI,
-//! digital, and counters land with later rounds.
+//! Round 10 scope: open/settle and on-demand analog-output writes. Round 11
+//! adds the AI on-demand read (16-command template + ARM + 2-byte EP2
+//! result). Digital and counters land with later rounds.
 
 use std::time::Duration;
 
@@ -27,6 +28,8 @@ const INTERFACE: u8 = 0;
 const EP1_OUT: u8 = 0x01;
 /// Bulk endpoint 1 IN — ACKs and framed responses.
 const EP1_IN: u8 = 0x81;
+/// Bulk endpoint 2 IN — raw AI results (2-byte ADC codes) and timed streams.
+const EP2_IN: u8 = 0x82;
 
 /// Wire timeout observed well above any device latency in the captures.
 const CMD_TIMEOUT: Duration = Duration::from_millis(1000);
@@ -52,6 +55,53 @@ const ERR_INVALID_VALUE: i32 = -200077;
 /// The device's AO range envelope, enforced lazily at the first write like
 /// NI-DAQmx on this device (`DAQmx_AO_Max` must be within [0, 5]).
 pub const AO_MAX_ENVELOPE: (f64, f64) = (0.0, 5.0);
+
+/// The captured AI on-demand read template (librenidaq `src/usb6009.c`,
+/// verbatim from `ai.pcapng`, first on-demand read at 12:07:30.998): task
+/// config preamble, convert programming, start/stop, then the ARM frame
+/// whose response is the ADC result itself.
+const AI_ONDEMAND_PRE: [&[u8]; 5] = [
+    &[0x01, 0x0f, 0x02, 0x02, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00],
+    &[0x01, 0x0e, 0x02, 0x02, 0x00, 0x00, 0x00, 0x03, 0x02, 0x00],
+    &[
+        0x01, 0x10, 0x02, 0x02, 0x00, 0x00, 0x00, 0x00, 0x27, 0x10, 0xff, 0xff, 0xd8, 0xf0, 0xfd,
+        0xfd, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00,
+    ],
+    &[0x01, 0x0e, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+    &[0x01, 0x0f, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01],
+];
+
+/// Six-byte commands between the config block and the ARM frame.
+const AI_ONDEMAND_MID: [[u8; 6]; 6] = [
+    [0x01, 0x13, 0x02, 0x00, 0x00, 0x00], // start
+    [0x01, 0x15, 0x02, 0x00, 0x00, 0x00], // stop
+    [0x01, 0x18, 0x02, 0x00, 0x00, 0x00],
+    [0x01, 0x0f, 0x02, 0x03, 0x00, 0x00],
+    [0x01, 0x09, 0x02, 0x03, 0x00, 0x00],
+    [0x01, 0x09, 0x02, 0x00, 0x00, 0x00],
+];
+
+/// The ARM frame: `00 14 02 03 …`. The device does NOT ack this on EP1 —
+/// the response is the 2-byte ADC result itself on EP2 IN (verified in the
+/// captures: ARM OUT -> EP2 IN 2 B, no EP1 frame in between).
+const AI_ONDEMAND_ARM: [u8; 10] = [0x00, 0x14, 0x02, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01];
+
+/// Post-read commands from the template (their results are ignored, like
+/// librenidaq's).
+const AI_ONDEMAND_POST: [[u8; 6]; 4] = [
+    [0x01, 0x0b, 0x02, 0x00, 0x00, 0x00],
+    [0x01, 0x0c, 0x02, 0x00, 0x00, 0x00],
+    [0x01, 0x0c, 0x02, 0x03, 0x00, 0x00],
+    [0x01, 0x0d, 0x02, 0x00, 0x00, 0x00],
+];
+
+/// Empirical code→volts fit for the on-demand template, measured by
+/// librenidaq driving ao0 through its transport and reading ai0 through the
+/// jumpered loopback (`loopback-sweep.txt`: 11 points 0..5 V, least-squares
+/// fit, max deviation 6.4 mV). These are librenidaq's measured constants,
+/// not NI's.
+const AI_ONDEMAND_SLOPE: f64 = 1571.227;
+const AI_ONDEMAND_INTERCEPT: f64 = -16677.86;
 
 /// An open, settled USB-6009, ready for framed commands.
 pub struct Usb6009 {
@@ -201,25 +251,78 @@ impl Usb6009 {
         self.cmd(&payload)
     }
 
-    /// Send one framed command and expect the standard ACK.
-    fn cmd(&mut self, payload: &[u8]) -> Result<()> {
+    /// Send one framed command without waiting for an ACK (used only for
+    /// the AI ARM frame, whose response is the ADC result on EP2 IN).
+    fn send_framed(&mut self, payload: &[u8]) -> Result<()> {
         let frame = frame_encode(payload);
-        self.handle
-            .write_bulk(EP1_OUT, &frame, CMD_TIMEOUT)
+        self.write_bulk_all(EP1_OUT, &frame)
+    }
+
+    fn write_bulk_all(&mut self, endpoint: u8, frame: &[u8]) -> Result<()> {
+        let n = self
+            .handle
+            .write_bulk(endpoint, frame, CMD_TIMEOUT)
             .map_err(|err| Error::Daq {
                 code: ERR_DEVICE_UNAVAILABLE,
                 message: format!("bulk OUT failed: {err}"),
-            })
-            .and_then(|n| {
-                if n == frame.len() {
-                    Ok(())
-                } else {
-                    Err(Error::Daq {
-                        code: ERR_DEVICE_UNAVAILABLE,
-                        message: format!("bulk OUT short write ({n} of {} bytes)", frame.len()),
-                    })
-                }
             })?;
+        if n == frame.len() {
+            Ok(())
+        } else {
+            Err(Error::Daq {
+                code: ERR_DEVICE_UNAVAILABLE,
+                message: format!("bulk OUT short write ({n} of {} bytes)", frame.len()),
+            })
+        }
+    }
+
+    /// One on-demand analog-input read on the captured template. Returns
+    /// the raw 16-bit ADC code (big-endian bytes from EP2 IN).
+    ///
+    /// The template configures ai0 (the captured single-channel form);
+    /// per librenidaq there is no channel parameter in this flow.
+    pub fn ai_read_raw(&mut self) -> Result<u16> {
+        for payload in AI_ONDEMAND_PRE {
+            self.cmd(payload)?;
+        }
+        for payload in AI_ONDEMAND_MID {
+            self.cmd(&payload)?;
+        }
+        // Arm: no EP1 ACK — the 2-byte ADC result arrives on EP2 IN.
+        self.send_framed(&AI_ONDEMAND_ARM)?;
+        let mut raw = [0u8; 2];
+        let n = self
+            .handle
+            .read_bulk(EP2_IN, &mut raw, CMD_TIMEOUT)
+            .map_err(|err| Error::Daq {
+                code: ERR_DEVICE_UNAVAILABLE,
+                message: format!("AI result read on EP2 failed: {err}"),
+            })?;
+        if n != 2 {
+            return Err(Error::Daq {
+                code: ERR_DEVICE_UNAVAILABLE,
+                message: format!("AI result read returned {n} bytes (expected 2)"),
+            });
+        }
+        // Post-read commands from the template; results ignored, like
+        // librenidaq's.
+        for payload in AI_ONDEMAND_POST {
+            let _ = self.cmd(&payload);
+        }
+        Ok(u16::from_be_bytes(raw))
+    }
+
+    /// One on-demand analog-input read converted to volts with librenidaq's
+    /// measured loopback fit (`(code - intercept) / slope`).
+    pub fn ai_read_volts(&mut self) -> Result<f64> {
+        let code = self.ai_read_raw()?;
+        Ok(ai_volts_from_code(code))
+    }
+
+    /// Send one framed command and expect the standard ACK.
+    fn cmd(&mut self, payload: &[u8]) -> Result<()> {
+        let frame = frame_encode(payload);
+        self.write_bulk_all(EP1_OUT, &frame)?;
 
         let ack = self.recv_framed()?;
         if ack.len() < ACK_PAYLOAD.len() || ack[..ACK_PAYLOAD.len()] != ACK_PAYLOAD {
@@ -321,6 +424,14 @@ pub fn ao_code_from_volts(volts: f64) -> u16 {
     (rounded as i32 as i16) as u16
 }
 
+/// Convert a raw ADC code to volts with librenidaq's measured loopback fit
+/// (`(code - intercept) / slope`); public so callers can convert a code
+/// from [`Usb6009::ai_read_raw`] without issuing a second read.
+pub fn ai_volts_from_code(code: u16) -> f64 {
+    let signed = code as i16 as f64;
+    (signed - AI_ONDEMAND_INTERCEPT) / AI_ONDEMAND_SLOPE
+}
+
 /// Helper trait for hex-formatting the ACK in error messages.
 trait HexSlice {
     fn as_hex(&self) -> String;
@@ -381,5 +492,41 @@ mod tests {
     fn test_code_model_clamps() {
         assert_eq!(ao_code_from_volts(-100.0), 0x8000);
         assert_eq!(ao_code_from_volts(100.0), 0x7fff);
+    }
+
+    /// The AI on-demand template shapes, pinned against librenidaq's C
+    /// arrays (`nidaq_usb6009_ai_on_demand_raw`): 5 + 6 + 1 + 4 = 16 OUT
+    /// frames, 15 of them ACKed, with the ARM frame last-but-four and
+    /// unACKed (its response is the EP2 result itself).
+    #[test]
+    fn test_ai_on_demand_template_shapes() {
+        assert_eq!(AI_ONDEMAND_PRE.len(), 5);
+        assert_eq!(AI_ONDEMAND_MID.len(), 6);
+        assert_eq!(AI_ONDEMAND_POST.len(), 4);
+        // Config payload lengths as captured (22-byte convert programming).
+        assert_eq!(AI_ONDEMAND_PRE[2].len(), 22);
+        for p in AI_ONDEMAND_PRE
+            .iter()
+            .map(|p| &p[..])
+            .chain(AI_ONDEMAND_MID.iter().map(|p| &p[..]))
+        {
+            assert_eq!(frame_encode(p).len(), 6 + p.len());
+        }
+        // ARM header words `00 14 02 03` + trailing param 01, exactly as
+        // captured; and the response bytes are 2, not framed.
+        assert_eq!(AI_ONDEMAND_ARM[..4], [0x00, 0x14, 0x02, 0x03]);
+        assert_eq!(AI_ONDEMAND_ARM[9], 0x01);
+        assert_eq!(frame_encode(&AI_ONDEMAND_ARM).len(), 16);
+    }
+
+    /// The librenidaq measured code→volts fit: slope 1571.227 codes/V with
+    /// intercept −16677.86, pinned at the loopback-sweep endpoints.
+    #[test]
+    fn test_ai_volts_fit_matches_librenidaq() {
+        let volts = |code: i16| (f64::from(code) - AI_ONDEMAND_INTERCEPT) / AI_ONDEMAND_SLOPE;
+        // Zero-crossing of the fit at the intercept code.
+        assert!((volts(-16678) - (-0.00009)).abs() < 0.01);
+        // Loopback-sweep high endpoint: 5 V ≈ code -16677.86 + 5*1571.227.
+        assert!((volts(-8822) - 5.0).abs() < 0.01);
     }
 }

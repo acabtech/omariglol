@@ -17,6 +17,13 @@ semantic versioning.
   and NI-compatible error codes). Gate: the same six-write sequence through
   the Rust backend and librenidaq's C shim produced byte-identical usbmon
   captures.
+- **On-demand analog input on the USB-6009** (`riglol daq read`): the
+  captured 16-command AI template ported to Rust, including the ARM-frame
+  subtlety (`00 14 02 03` gets no EP1 ACK — its response is the 2-byte ADC
+  result itself on EP2 IN) and librenidaq's measured loopback volts fit.
+  Gate: `tools/conformance.py --ai N` on the librenidaq side — 95 EP1
+  frames byte-identical across the two backends, ADC codes within
+  loopback noise.
 
 ## [0.1.8] — 2026-11-17
 

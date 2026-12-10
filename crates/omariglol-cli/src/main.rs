@@ -1116,6 +1116,10 @@ pub enum DaqCommand {
         /// Voltage to output, within the device's [0, 5] V envelope.
         volts: f64,
     },
+
+    /// Take one on-demand analog-input reading (ai0, the captured
+    /// single-channel template) and print the ADC code and volts.
+    Read,
 }
 
 /// Accept `ao0`/`ao1` as well as bare `0`/`1` for the AO channel argument.
@@ -1171,6 +1175,15 @@ fn cmd_daq(args: DaqArgs) -> anyhow::Result<()> {
             let mut dev = omariglol_core::daq::Usb6009::open()?;
             let code = dev.set_ao(channel, volts)?;
             println!("ao{channel} set to {volts} V (DAC code 0x{code:04x})");
+        }
+        DaqCommand::Read => {
+            let mut dev = omariglol_core::daq::Usb6009::open()?;
+            let code = dev.ai_read_raw()?;
+            let volts = omariglol_core::daq::usb6009::ai_volts_from_code(code);
+            println!(
+                "ai0 = {volts:.4} V (ADC code {code:#06x}, signed {})",
+                code as i16
+            );
         }
     }
     Ok(())

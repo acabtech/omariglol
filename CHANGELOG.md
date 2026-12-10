@@ -33,6 +33,14 @@ semantic versioning.
   `ff` → write `0f` → read → write `a5` → read → direction `f0` (all lines
   output during reads, so read-back is deterministic) — 12 EP1 frames
   byte-identical across the two backends.
+- **Counter input on the USB-6009** (`riglol daq count --reads N`): the
+  captured ctr0 primitives ported to Rust (`ci_start`, `ci_read_count`,
+  `ci_stop`). Start is the arm + go pair; each scalar read's extended ACK
+  carries the 32-bit count little-endian at bytes 6..9; stop is a single
+  command. Gate: `tools/conformance.py --counter N` on the librenidaq
+  side starts ctr0, takes N reads and stops (PFI0 is unwired, so counts
+  read 0 on both sides and only the frames are gated) — 12 EP1 frames
+  byte-identical across the two backends.
 
 ## [0.1.8] — 2026-11-17
 

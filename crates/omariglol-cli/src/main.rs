@@ -1127,6 +1127,13 @@ pub enum DaqCommand {
         #[command(subcommand)]
         command: DaqDioCommand,
     },
+
+    /// Count edges on ctr0: start, take N scalar reads, stop.
+    Count {
+        /// Number of scalar count reads to take while the counter runs.
+        #[arg(long, default_value_t = 3)]
+        reads: u32,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -1238,6 +1245,24 @@ fn cmd_daq(args: DaqArgs) -> anyhow::Result<()> {
                     println!("port0 direction mask 0x{mask:02x} (1 = output)");
                 }
             }
+        }
+        DaqCommand::Count { reads } => {
+            let mut dev = omariglol_core::daq::Usb6009::open()?;
+            dev.ci_start()?;
+            let mut counts = Vec::new();
+            let read_result: Result<(), omariglol_core::error::Error> =
+                (0..reads).try_for_each(|i| {
+                    let count = dev.ci_read_count()?;
+                    counts.push((i, count));
+                    Ok(())
+                });
+            // Always stop the task, even if a read failed.
+            let stop_result = dev.ci_stop();
+            for (i, count) in counts {
+                println!("ctr0 read {i}: {count}");
+            }
+            read_result?;
+            stop_result?;
         }
     }
     Ok(())

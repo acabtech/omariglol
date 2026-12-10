@@ -11,7 +11,7 @@
 //! Round 10 scope: open/settle and on-demand analog-output writes. Round 11
 //! adds the AI on-demand read (16-command template + ARM + 2-byte EP2
 //! result). Round 12 adds the digital I/O port (read/write/direction on
-//! port0). Counters land with a later round.
+//! port0). Round 13 adds the counter input (start/read/stop on ctr0).
 
 use std::time::Duration;
 
@@ -100,6 +100,15 @@ const AI_ONDEMAND_POST: [[u8; 6]; 4] = [
 /// response is the extended 10-byte ACK `01 00 00 00 00 02 00 03 <V8> 00`
 /// carrying the whole-port value at byte 8 (line masking is host-side).
 const DIO_READ: [u8; 10] = [0x01, 0x0e, 0x02, 0x10, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00];
+
+/// Counter input (ctr0) on-demand commands, captured in `ci.pcapng`:
+/// start = arm `01 0f 02 20 …` + go `01 09 02 20 …`; each scalar read
+/// `01 0e 02 20 …` gets a 10-byte extended ACK whose payload bytes 6..9 are
+/// the 32-bit count (little-endian); stop is `01 0c 02 20 …`.
+const CI_ARM: [u8; 10] = [0x01, 0x0f, 0x02, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+const CI_GO: [u8; 6] = [0x01, 0x09, 0x02, 0x20, 0x00, 0x00];
+const CI_READ: [u8; 6] = [0x01, 0x0e, 0x02, 0x20, 0x00, 0x00];
+const CI_STOP: [u8; 6] = [0x01, 0x0c, 0x02, 0x20, 0x00, 0x00];
 
 /// Empirical code→volts fit for the on-demand template, measured by
 /// librenidaq driving ao0 through its transport and reading ai0 through the
@@ -361,6 +370,35 @@ impl Usb6009 {
         self.cmd(&dio_dir_payload(dirmask))
     }
 
+    /// Arm and start ctr0 edge counting (captured arm + go pair).
+    pub fn ci_start(&mut self) -> Result<()> {
+        self.cmd(&CI_ARM)?;
+        self.cmd(&CI_GO)
+    }
+
+    /// One scalar ctr0 count read. The extended ACK carries the 32-bit
+    /// count little-endian at payload bytes 6..9.
+    pub fn ci_read_count(&mut self) -> Result<u32> {
+        self.send_framed(&CI_READ)?;
+        let ack = self.recv_framed()?;
+        if ack.len() < 10 || ack[..ACK_PAYLOAD.len()] != ACK_PAYLOAD {
+            return Err(Error::Daq {
+                code: ERR_UNEXPECTED_ACK,
+                message: format!(
+                    "unexpected counter read ACK {ack:02x?} (expected {} + 4-byte count)",
+                    ACK_PAYLOAD.as_hex()
+                ),
+            });
+        }
+        Ok(u32::from_le_bytes([ack[6], ack[7], ack[8], ack[9]]))
+    }
+
+    /// Stop the counter task (a single captured `01 0c 02 20` command; no
+    /// clear command follows it).
+    pub fn ci_stop(&mut self) -> Result<()> {
+        self.cmd(&CI_STOP)
+    }
+
     /// Send one framed command and expect the standard ACK.
     fn cmd(&mut self, payload: &[u8]) -> Result<()> {
         let frame = frame_encode(payload);
@@ -604,6 +642,48 @@ mod tests {
                 0x00, 0x01, 0x00, 0x14, 0x00, 0x10, 0x01, 0x12, 0x02, 0x10, 0x00, 0x00, 0x00, 0x04,
                 0xff, 0x00, 0x00, 0x04, 0x00, 0x00
             ]
+        );
+    }
+
+    /// The counter frames pinned against `ci.pcapng` (frames 343-435):
+    /// arm/go/read/stop, with the count ACK prefix `01 00 00 00 00 02`.
+    #[test]
+    fn test_ci_frames_match_captures() {
+        // frame 343: arm
+        assert_eq!(
+            frame_encode(&CI_ARM),
+            vec![
+                0x00, 0x01, 0x00, 0x10, 0x00, 0x0c, 0x01, 0x0f, 0x02, 0x20, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00
+            ]
+        );
+        // frame 347: go
+        assert_eq!(
+            frame_encode(&CI_GO),
+            vec![
+                0x00, 0x01, 0x00, 0x0c, 0x00, 0x08, 0x01, 0x09, 0x02, 0x20, 0x00, 0x00
+            ]
+        );
+        // frame 351: scalar read request
+        assert_eq!(
+            frame_encode(&CI_READ),
+            vec![
+                0x00, 0x01, 0x00, 0x0c, 0x00, 0x08, 0x01, 0x0e, 0x02, 0x20, 0x00, 0x00
+            ]
+        );
+        // frame 433: stop
+        assert_eq!(
+            frame_encode(&CI_STOP),
+            vec![
+                0x00, 0x01, 0x00, 0x0c, 0x00, 0x08, 0x01, 0x0c, 0x02, 0x20, 0x00, 0x00
+            ]
+        );
+        // Captured count ACK payload (frame 353) and its little-endian count.
+        let ack = [0x01, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00];
+        assert_eq!(
+            u32::from_le_bytes([ack[6], ack[7], ack[8], ack[9]]),
+            0,
+            "captured (PFI0 floated) count"
         );
     }
 

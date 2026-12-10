@@ -28,6 +28,7 @@ The whole instrument-facing surface. Module map:
 | `transport::raw` | LXI raw socket on TCP 5025 |
 | `usb` | USB abstraction: `UsbId`, `UsbSelector`, enumeration, driver registry |
 | `usb::usbtmc` | USBTMC transport, implementing `ScpiTransport` |
+| `daq` (planned) | feature-gated NI USB-6009 backend ported from librenidaq's frame grammar; not an SCPI transport — see [`daq-usb6009.md`](daq-usb6009.md) |
 | `transport` | `ScpiTransport` trait and the `Session` convenience wrapper |
 | `connection` | A live connection with health and statistics tracking |
 | `instrument` | `Instrument`, `InstrumentId`, `InstrumentState` and configuration |

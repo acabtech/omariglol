@@ -12,7 +12,7 @@
 //! Results from both are merged by IP address, preferring whichever record
 //! carries more information.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
 
@@ -46,6 +46,11 @@ const TYPE_SRV: u16 = 33;
 /// Upper bound on compression-pointer hops, so a hostile packet cannot spin
 /// forever. A legitimate name is at most 255 bytes, so this is generous.
 const MAX_POINTER_JUMPS: usize = 128;
+
+/// Upper bound on accumulated mDNS records, so a hostile responder flooding
+/// unique PTR/SRV/A records for the whole window cannot grow memory without
+/// limit. A real LAN holds a handful of instruments, so this is generous.
+const MAX_MDNS_RECORDS: usize = 1024;
 
 /// Discover instruments, optionally including mDNS.
 ///
@@ -104,7 +109,14 @@ pub fn discover_mdns(timeout: Duration) -> Result<Vec<Device>> {
         }
         socket.set_read_timeout(Some(remaining))?;
         match socket.recv_from(&mut buf) {
-            Ok((n, _src)) => records.ingest(&buf[..n]),
+            Ok((n, _src)) => {
+                records.ingest(&buf[..n]);
+                // A hostile responder flooding unique records must not keep
+                // us parsing for the whole window.
+                if records.saturated() {
+                    break;
+                }
+            }
             Err(e)
                 if e.kind() == std::io::ErrorKind::WouldBlock
                     || e.kind() == std::io::ErrorKind::TimedOut =>
@@ -251,14 +263,26 @@ pub struct MdnsRecords {
     pub srv: HashMap<String, (String, u16)>,
     /// A/AAAA records: host name -> address.
     pub addresses: HashMap<String, IpAddr>,
+    /// Normalised instance names already collected, so PTR dedup stays O(1)
+    /// instead of a linear scan per record.
+    seen: HashSet<String>,
 }
 
 impl MdnsRecords {
+    /// Whether the accumulator has reached its record cap. Further ingestion
+    /// would only grow memory without adding information, so callers stop.
+    pub fn saturated(&self) -> bool {
+        self.instances.len() + self.srv.len() + self.addresses.len() >= MAX_MDNS_RECORDS
+    }
+
     /// Fold one received DNS packet into the accumulator.
     ///
     /// Malformed packets are ignored rather than panicking: a hostile or
     /// truncated datagram must never take the process down.
     pub fn ingest(&mut self, packet: &[u8]) {
+        if self.saturated() {
+            return;
+        }
         if packet.len() < 12 {
             return;
         }
@@ -310,6 +334,11 @@ impl MdnsRecords {
         rdata_start: usize,
         rdata_end: usize,
     ) {
+        // Stop folding records once the accumulator is full: a hostile
+        // responder must not be able to grow memory without limit.
+        if self.saturated() {
+            return;
+        }
         match rtype {
             TYPE_A => {
                 if rdata_end - rdata_start == 4 {
@@ -332,8 +361,9 @@ impl MdnsRecords {
             }
             TYPE_PTR => {
                 if let Some((target, _)) = read_name(packet, rdata_start) {
-                    let key = normalise(&target);
-                    if !self.instances.iter().any(|i| normalise(i) == key) {
+                    // A HashSet keeps dedup O(1); the previous linear scan
+                    // made a flood of unique records quadratic in CPU.
+                    if self.seen.insert(normalise(&target)) {
                         self.instances.push(target);
                     }
                 }
@@ -747,6 +777,20 @@ mod tests {
         records.ingest(&[0u8; 4]); // too short for a header
         records.ingest(&[0u8; 12]); // header only, no records
         assert!(records.instances.is_empty());
+    }
+
+    #[test]
+    fn test_mdns_records_caps_accumulation() {
+        // A flood of unique records must not grow the collections past
+        // MAX_MDNS_RECORDS, and ingest becomes a no-op once saturated.
+        let mut records = MdnsRecords::default();
+        let rdata = [192, 168, 1, 1];
+        for i in 0..(MAX_MDNS_RECORDS + 64) {
+            let name = format!("host-{i}.local");
+            records.ingest_record(&name, TYPE_A, &rdata, 0, 4);
+        }
+        assert!(records.saturated());
+        assert_eq!(records.addresses.len(), MAX_MDNS_RECORDS);
     }
 
     #[test]

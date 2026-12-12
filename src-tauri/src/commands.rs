@@ -125,6 +125,7 @@ impl From<Error> for CommandError {
                 Error::Unsupported(_) => "unsupported",
                 Error::Usb(_) => "usb",
                 Error::UsbTmc(_) => "usbtmc",
+                Error::Daq { .. } => "daq",
                 Error::Other(_) => "other",
             }
         };

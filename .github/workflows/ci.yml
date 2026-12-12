@@ -119,6 +119,11 @@ jobs:
 
   tauri:
     name: Tauri (Arch)
+    # The Rust and Tauri jobs share the runner's persistent RUSTUP_HOME. The
+    # repair step removes the stable toolchain before reinstalling it, so two
+    # jobs doing that at once corrupt each other ("Directory not empty"). Run
+    # them one after the other.
+    needs: rust
     runs-on: [self-hosted, opencode-sam, omariglol]
     container:
       image: archlinux:base-devel

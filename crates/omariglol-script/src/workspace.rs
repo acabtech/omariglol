@@ -636,8 +636,11 @@ impl Workspace {
         Ok(())
     }
 
-    /// Add an instrument and connect it, returning its handle.
-    #[pyo3(signature = (address, transport="vxi11", port=None, timeout=3.0))]
+    /// Add an instrument and, by default, connect it.
+    ///
+    /// Pass `connect=False` to only register it in the workspace; call
+    /// [`Self::connect`] (or the handle's queries) later.
+    #[pyo3(signature = (address, transport="vxi11", port=None, timeout=3.0, connect=true))]
     fn add_instrument(
         &self,
         py: Python<'_>,
@@ -645,6 +648,7 @@ impl Workspace {
         transport: &str,
         port: Option<u16>,
         timeout: f64,
+        connect: bool,
     ) -> PyResult<Py<WorkspaceInstrument>> {
         let timeout = timeout_from_secs(timeout)?;
         let kind = parse_transport(transport)?;
@@ -657,15 +661,33 @@ impl Workspace {
         }
 
         let mut data = self.data.lock().unwrap();
-        let id = data.inner.add_instrument(device);
-        if let Some(instrument) = data.inner.instrument_mut(&id) {
-            instrument.config.transport = kind;
-            instrument.config.port = port;
-            instrument.config.timeout_secs = persisted_timeout_secs(timeout);
-        }
+        // Use the configured add so the id matches the transport actually
+        // requested, instead of the one inferred from advertised ports.
+        let id = data.inner.add_instrument_configured(
+            device,
+            kind,
+            port,
+            persisted_timeout_secs(timeout),
+        );
         // Structural change: save before connecting so a failed connection
         // cannot leave the file out of step with the in-memory workspace.
         data.persist()?;
+        if !connect {
+            let label = data
+                .inner
+                .instrument(&id)
+                .map(|instrument| instrument.label())
+                .unwrap_or_else(|| address.to_string());
+            drop(data);
+            return Py::new(
+                py,
+                WorkspaceInstrument {
+                    data: self.data.clone(),
+                    id,
+                    name: label,
+                },
+            );
+        }
         let target = {
             let instrument = data.inner.instrument(&id).expect("just added");
             let mut target = Target::from_device(&instrument.device, kind).with_timeout(timeout);
@@ -738,13 +760,20 @@ impl Workspace {
     /// Remove an instrument from the workspace, closing its session.
     ///
     /// This is the counterpart to [`Self::add_instrument`]: a script that
-    /// creates entries can also clean them up. Remember to [`Self::save`] if the
-    /// removal should persist.
-    fn remove_instrument(&self, name: &str) -> PyResult<()> {
+    /// creates entries can also clean them up. A connected instrument must be
+    /// disconnected first, or removed with `force=True`. Changes persist
+    /// automatically.
+    #[pyo3(signature = (name, force=false))]
+    fn remove_instrument(&self, name: &str, force: bool) -> PyResult<()> {
         let mut data = self.data.lock().unwrap();
         let id = data
             .resolve_id(name)
             .ok_or_else(|| PyKeyError::new_err(format!("no instrument '{name}'")))?;
+        if data.sessions.contains_key(&id) && !force {
+            return Err(PyRuntimeError::new_err(format!(
+                "'{name}' is connected; disconnect it first or pass force=True"
+            )));
+        }
         if let Some(mut session) = data.sessions.remove(&id) {
             let _ = session.close();
         }
@@ -1040,7 +1069,7 @@ impl Workspace {
         port: Option<u16>,
         timeout: f64,
     ) -> PyResult<Py<WorkspaceInstrument>> {
-        let handle = self.add_instrument(py, address, transport, port, timeout)?;
+        let handle = self.add_instrument(py, address, transport, port, timeout, true)?;
         let id = handle.borrow(py).id.clone();
         self.data
             .lock()
@@ -1250,9 +1279,9 @@ mod tests {
             "192.168.1.50".parse().unwrap(),
         ));
         let workspace = Workspace::from_core(core, None);
-        workspace.remove_instrument("192.168.1.50").unwrap();
+        workspace.remove_instrument("192.168.1.50", false).unwrap();
         assert_eq!(workspace.data.lock().unwrap().inner.instruments.len(), 0);
-        assert!(workspace.remove_instrument("192.168.1.50").is_err());
+        assert!(workspace.remove_instrument("192.168.1.50", false).is_err());
     }
 
     #[test]
@@ -1283,7 +1312,7 @@ mod tests {
         ));
         let workspace = Workspace::from_core(core, Some(dir.clone()));
 
-        workspace.remove_instrument("192.168.1.50").unwrap();
+        workspace.remove_instrument("192.168.1.50", false).unwrap();
 
         // No explicit save(): the removal is already on disk.
         let loaded = load_workspace(&dir, "Autosave").unwrap();
@@ -1334,5 +1363,19 @@ mod tests {
         let loaded = load_workspace(&dir, "Context edited").unwrap();
         assert_eq!(loaded.name, "Context edited");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_workspace_add_without_connecting() {
+        Python::with_gil(|py| {
+            let workspace = Workspace::from_core(CoreWorkspace::new("No connect"), None);
+            let handle = workspace
+                .add_instrument(py, "192.168.1.99", "vxi11", None, 3.0, false)
+                .unwrap();
+            assert_eq!(handle.borrow(py).id.as_str(), "vxi11:192.168.1.99");
+            let data = workspace.data.lock().unwrap();
+            assert_eq!(data.inner.instruments.len(), 1);
+            assert!(data.sessions.is_empty());
+        });
     }
 }

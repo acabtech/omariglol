@@ -60,13 +60,18 @@ Panel {
   property string removingId: ""
   property string removeStatus: ""
 
+  property var addingInstrument: null
+  property string addingAddress: ""
+  property string addStatus: ""
+
   readonly property color contentForeground: bar ? bar.foreground : Commons.Color.foreground
   readonly property string contentFontFamily: bar ? bar.fontFamily : Style.font.family
 
   readonly property bool hasScript: root.scriptPath !== ""
   readonly property bool busy: root.measuring || root.runningScript
   readonly property bool removing: root.removingId !== ""
-  readonly property bool anyBusy: root.busy || root.autoscaling || root.detecting || root.pickingScript || root.removing
+  readonly property bool adding: root.addingAddress !== ""
+  readonly property bool anyBusy: root.busy || root.autoscaling || root.detecting || root.pickingScript || root.removing || root.adding
 
   // Honest, text-labelled status. The colour is only reinforcement; the word
   // is always shown alongside the dot (DESIGN.md §2: never colour-only).
@@ -166,8 +171,7 @@ Panel {
     measureProc.running = true
   }
 
-  // Forget one instrument from the active workspace. This is the inverse of
-  // Detect, which adds everything it finds with no way back from the panel.
+  // Forget one instrument from the active workspace.
   function removeInstrument(instrumentId) {
     if (root.anyBusy) return
     var id = String(instrumentId || "")
@@ -192,12 +196,25 @@ Panel {
   }
 
   // Scan the network without going through the desktop app. The CLI owns the
-  // network policy; the panel only renders what comes back.
+  // network policy; the panel only renders what comes back. Detection is
+  // read-only: adding a result is a separate, explicit tap.
   function detect() {
     if (root.anyBusy) return
     root.detecting = true
     root.discoveryError = ""
+    root.addStatus = ""
     discoveryProc.running = true
+  }
+
+  // Add one detected instrument to the workspace.
+  function addDetected(instrument) {
+    if (root.anyBusy) return
+    var address = Model.discoveryAddress(instrument)
+    if (!address) return
+    root.addStatus = ""
+    root.addingInstrument = instrument
+    root.addingAddress = address
+    addProc.running = true
   }
 
   function chooseScript() {
@@ -285,6 +302,29 @@ Panel {
   }
 
   Process {
+    id: addProc
+    command: Model.addCommand(root.binary, root.workspace, root.addingInstrument)
+    stdout: StdioCollector {
+      waitForEnd: true
+    }
+    stderr: StdioCollector {
+      id: addStderr
+      waitForEnd: true
+    }
+    onExited: function(code) {
+      root.addingAddress = ""
+      root.addingInstrument = null
+      if (code === 0) {
+        root.addStatus = "Added to the workspace."
+        root.measure()
+      } else {
+        root.addStatus = Model.firstLine(addStderr.text)
+          || (root.binary + " workspace add exited " + code)
+      }
+    }
+  }
+
+  Process {
     id: autoscaleProc
     command: Model.autoscaleCommand(root.binary, root.workspace)
     stdout: StdioCollector {
@@ -309,7 +349,7 @@ Panel {
 
   Process {
     id: discoveryProc
-    command: Model.discoverCommand(root.binary, root.workspace)
+    command: Model.discoverCommand(root.binary)
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
@@ -844,16 +884,45 @@ Panel {
 
                 Text {
                   id: detectedMethod
-                  anchors.right: parent.right
-                  anchors.rightMargin: Style.space(16)
+                  anchors.right: detectedAdd.left
+                  anchors.rightMargin: Style.space(10)
                   anchors.verticalCenter: parent.verticalCenter
-                  width: Style.space(96)
+                  width: Style.space(64)
                   horizontalAlignment: Text.AlignRight
                   elide: Text.ElideRight
                   text: Model.discoveryMethod(modelData)
                   color: Qt.darker(root.contentForeground, 1.5)
                   font.family: root.contentFontFamily
                   font.pixelSize: Style.font.caption
+                }
+
+                // Detect lists; this is the only path from a scan into the
+                // workspace, so nothing is added without a tap.
+                Text {
+                  id: detectedAdd
+                  anchors.right: parent.right
+                  anchors.rightMargin: Style.space(16)
+                  anchors.verticalCenter: parent.verticalCenter
+                  text: root.addingAddress === Model.discoveryAddress(modelData)
+                    ? "\u2026"
+                    : "+ ADD"
+                  color: addMouse.containsMouse && !root.anyBusy
+                    ? Commons.Color.accent
+                    : root.contentForeground
+                  font.family: root.contentFontFamily
+                  font.pixelSize: Style.font.caption
+                  font.bold: true
+                  font.letterSpacing: 0.5
+
+                  MouseArea {
+                    id: addMouse
+                    anchors.fill: parent
+                    anchors.margins: -Style.space(6)
+                    hoverEnabled: true
+                    cursorShape: root.anyBusy ? Qt.ArrowCursor : Qt.PointingHandCursor
+                    enabled: !root.anyBusy && Model.discoveryAddress(modelData) !== ""
+                    onClicked: root.addDetected(modelData)
+                  }
                 }
 
                 Column {
@@ -884,6 +953,18 @@ Panel {
                   }
                 }
               }
+            }
+
+            Text {
+              visible: root.addStatus !== ""
+              leftPadding: Style.space(16)
+              rightPadding: Style.space(16)
+              width: parent.width
+              text: root.addStatus
+              color: Qt.darker(root.contentForeground, 1.3)
+              font.family: root.contentFontFamily
+              font.pixelSize: Style.font.bodySmall
+              wrapMode: Text.WordWrap
             }
           }
 

@@ -41,20 +41,32 @@ function autoscaleCommand(binary, workspace) {
 /**
  * The argv for a full discovery pass, including mDNS and the subnet scan.
  *
- * `--add` persists what was found to the same workspace "measure all" reads.
- * Without it, detection would list instruments the measurement fan-out never
- * sees.
+ * Read-only: detection lists what it finds and the panel adds an instrument
+ * only when the user taps Add, so a scan can never change the workspace.
  */
-function discoverCommand(binary, workspace) {
-  var args = [
+function discoverCommand(binary) {
+  return [
     binary || "riglol",
     "discover",
     "--json",
     "--mdns",
     "--timeout",
     "3",
-    "--add",
   ];
+}
+
+/** The argv for `riglol workspace add` for one discovered instrument. */
+function addCommand(binary, workspace, instrument) {
+  var entry = instrument || {};
+  var device = entry.device || {};
+  var args = [binary || "riglol", "workspace", "add", discoveryAddress(entry)];
+  if (device.usb) {
+    args.push("--usb");
+  } else if (device.vxi11_port) {
+    args.push("--port", String(device.vxi11_port));
+  } else if (device.raw_port) {
+    args.push("--raw", "--port", String(device.raw_port));
+  }
   if (workspace) args.push("--workspace", String(workspace));
   return args;
 }

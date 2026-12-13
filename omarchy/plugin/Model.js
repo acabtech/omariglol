@@ -71,6 +71,19 @@ function addCommand(binary, workspace, instrument) {
   return args;
 }
 
+/** The argv for `riglol workspace edit` with the given options. */
+function editCommand(binary, workspace, instrumentId, options) {
+  var opts = options || {};
+  var args = [binary || "riglol", "workspace", "edit", String(instrumentId)];
+  if (opts.timeout !== undefined && opts.timeout !== null)
+    args.push("--timeout", String(opts.timeout));
+  if (opts.port === null) args.push("--clear-port");
+  else if (opts.port !== undefined) args.push("--port", String(opts.port));
+  if (opts.transport) args.push("--" + String(opts.transport));
+  if (workspace) args.push("--workspace", String(workspace));
+  return args;
+}
+
 /** The argv for the native folder picker (zenity ships with Omarchy). */
 function filePickerCommand() {
   return [

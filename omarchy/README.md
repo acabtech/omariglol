@@ -88,7 +88,9 @@ Omarchy plugins run unsandboxed inside the long-lived shell process.
      has an **Add** action that puts it in the active workspace, so a scan
      never changes the workspace on its own;
   3. the **workspace instrument list**, with each instrument's last reading or
-     error;
+     error. Tap a label to open the inline editor (timeout, port and transport,
+     applied through `riglol workspace edit`); the `×` arms a removal and a
+     second tap on the check confirms it;
   4. a clickable **script card**: `NO SCRIPT` opens a file picker, a loaded
      script runs, and `CHANGE` picks a different one. The choice is persisted
      in `shell.json`'s widget entry.

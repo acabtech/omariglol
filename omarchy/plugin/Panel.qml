@@ -59,10 +59,17 @@ Panel {
 
   property string removingId: ""
   property string removeStatus: ""
+  property string pendingRemoveId: ""
 
   property var addingInstrument: null
   property string addingAddress: ""
   property string addStatus: ""
+
+  property string editingId: ""
+  property string editingLabel: ""
+  property string editStatus: ""
+  property var editOptions: ({})
+  property bool applyingEdit: false
 
   readonly property color contentForeground: bar ? bar.foreground : Commons.Color.foreground
   readonly property string contentFontFamily: bar ? bar.fontFamily : Style.font.family
@@ -71,7 +78,7 @@ Panel {
   readonly property bool busy: root.measuring || root.runningScript
   readonly property bool removing: root.removingId !== ""
   readonly property bool adding: root.addingAddress !== ""
-  readonly property bool anyBusy: root.busy || root.autoscaling || root.detecting || root.pickingScript || root.removing || root.adding
+  readonly property bool anyBusy: root.busy || root.autoscaling || root.detecting || root.pickingScript || root.removing || root.adding || root.applyingEdit
 
   // Honest, text-labelled status. The colour is only reinforcement; the word
   // is always shown alongside the dot (DESIGN.md §2: never colour-only).
@@ -176,9 +183,51 @@ Panel {
     if (root.anyBusy) return
     var id = String(instrumentId || "")
     if (!id) return
+    root.pendingRemoveId = ""
     root.removeStatus = ""
     root.removingId = id
     removeProc.running = true
+  }
+
+  // Two-tap removal: the first tap arms, the second removes. The row shows a
+  // check mark and the status line says what is about to happen, so a stray
+  // click cannot delete an instrument.
+  function requestRemove(instrumentId) {
+    if (root.anyBusy) return
+    var id = String(instrumentId || "")
+    if (!id) return
+    if (root.pendingRemoveId === id) {
+      root.removeInstrument(id)
+      return
+    }
+    root.pendingRemoveId = id
+    root.removeStatus = "Tap the check again to remove this instrument."
+  }
+
+  // Open the inline configuration editor for one workspace instrument.
+  function openEditor(instrument) {
+    if (root.anyBusy) return
+    var id = String((instrument && instrument.instrument_id) || "")
+    if (!id) return
+    root.pendingRemoveId = ""
+    root.editingId = id
+    root.editingLabel = String((instrument && instrument.label) || id)
+    root.editStatus = ""
+  }
+
+  function closeEditor() {
+    root.editingId = ""
+    root.editingLabel = ""
+    root.editStatus = ""
+  }
+
+  // Apply one configuration change through `riglol workspace edit`.
+  function applyEdit(options) {
+    if (root.anyBusy || root.editingId === "") return
+    root.editOptions = options || {}
+    root.editStatus = ""
+    root.applyingEdit = true
+    editProc.running = true
   }
 
   // The trigger: a script wins when one is configured, otherwise measure all.
@@ -203,6 +252,7 @@ Panel {
     root.detecting = true
     root.discoveryError = ""
     root.addStatus = ""
+    root.pendingRemoveId = ""
     discoveryProc.running = true
   }
 
@@ -297,6 +347,30 @@ Panel {
       } else {
         root.removeStatus = Model.firstLine(removeStderr.text)
           || (root.binary + " workspace remove exited " + code)
+      }
+    }
+  }
+
+  Process {
+    id: editProc
+    command: Model.editCommand(root.binary, root.workspace, root.editingId, root.editOptions)
+    stdout: StdioCollector {
+      waitForEnd: true
+    }
+    stderr: StdioCollector {
+      id: editStderr
+      waitForEnd: true
+    }
+    onExited: function(code) {
+      root.applyingEdit = false
+      if (code === 0) {
+        root.editStatus = "Saved."
+        root.editingId = ""
+        root.editingLabel = ""
+        root.measure()
+      } else {
+        root.editStatus = Model.firstLine(editStderr.text)
+          || (root.binary + " workspace edit exited " + code)
       }
     }
   }
@@ -674,6 +748,18 @@ Panel {
               wrapMode: Text.WordWrap
             }
 
+            Text {
+              visible: root.editStatus !== ""
+              leftPadding: Style.space(16)
+              rightPadding: Style.space(16)
+              width: parent.width
+              text: root.editStatus
+              color: Qt.darker(root.contentForeground, 1.5)
+              font.family: root.contentFontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
+            }
+
             Repeater {
               model: root.results
 
@@ -747,16 +833,21 @@ Panel {
                   }
                 }
 
-                // Remove this instrument from the workspace: the inverse of
-                // Detect. Small and right-aligned so it never competes with
-                // the reading.
+                // Remove this instrument from the workspace. The first tap
+                // arms the removal (the glyph turns into a check); the second
+                // one confirms it. Small and right-aligned so it never
+                // competes with the reading.
                 Text {
                   id: removeGlyph
                   anchors.right: parent.right
                   anchors.rightMargin: Style.space(16)
                   anchors.verticalCenter: parent.verticalCenter
-                  text: "\u00D7"
-                  color: removeMouse.containsMouse && !root.anyBusy
+                  text: root.pendingRemoveId === String(modelData.instrument_id)
+                    ? "\u2713"
+                    : "\u00D7"
+                  color: (removeMouse.containsMouse
+                    || root.pendingRemoveId === String(modelData.instrument_id))
+                    && !root.anyBusy
                     ? Commons.Color.urgent
                     : Qt.darker(root.contentForeground, 1.7)
                   font.family: root.contentFontFamily
@@ -769,7 +860,7 @@ Panel {
                   hoverEnabled: true
                   cursorShape: root.anyBusy ? Qt.ArrowCursor : Qt.PointingHandCursor
                   enabled: !root.anyBusy
-                  onClicked: root.removeInstrument(modelData.instrument_id)
+                  onClicked: root.requestRemove(modelData.instrument_id)
                 }
 
                 Column {
@@ -784,21 +875,189 @@ Panel {
                   Text {
                     width: parent.width
                     text: modelData.label
-                    color: root.contentForeground
+                    color: editMouse.containsMouse && !root.anyBusy
+                      ? Commons.Color.accent
+                      : root.contentForeground
                     font.family: root.contentFontFamily
                     font.pixelSize: Style.font.body
                     elide: Text.ElideRight
+
+                    MouseArea {
+                      id: editMouse
+                      anchors.fill: parent
+                      hoverEnabled: true
+                      cursorShape: root.anyBusy ? Qt.ArrowCursor : Qt.PointingHandCursor
+                      enabled: !root.anyBusy
+                      onClicked: root.openEditor(modelData)
+                    }
                   }
 
                   Text {
                     width: parent.width
-                    text: modelData.instrument_type + " \u00B7 " + modelData.command
+                    text: modelData.instrument_type + " \u00B7 " + modelData.command + "  \u2699"
                     color: Qt.darker(root.contentForeground, 1.5)
                     font.family: root.contentFontFamily
                     font.pixelSize: Style.font.caption
                     elide: Text.ElideRight
                   }
                 }
+              }
+            }
+
+            // Inline configuration editor: tap an instrument's label to open.
+            Rectangle {
+              visible: root.editingId !== ""
+              width: parent.width - Style.space(32)
+              anchors.horizontalCenter: parent.horizontalCenter
+              height: editorColumn.implicitHeight + Style.space(20)
+              radius: Style.cornerRadius
+              color: Qt.rgba(root.contentForeground.r, root.contentForeground.g, root.contentForeground.b, 0.04)
+              border.width: Style.spacing.hairline
+              border.color: Qt.rgba(root.contentForeground.r, root.contentForeground.g, root.contentForeground.b, 0.18)
+
+              Column {
+                id: editorColumn
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.leftMargin: Style.space(10)
+                anchors.rightMargin: Style.space(10)
+                spacing: Style.space(6)
+
+                Item {
+                  width: parent.width
+                  height: Math.max(editorTitle.implicitHeight, closeEdit.implicitHeight)
+
+                  Text {
+                    id: editorTitle
+                    anchors.left: parent.left
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: parent.width - closeEdit.width - Style.space(10)
+                    text: "CONFIGURE " + root.editingLabel
+                    color: root.contentForeground
+                    font.family: root.contentFontFamily
+                    font.pixelSize: Style.font.caption
+                    font.bold: true
+                    elide: Text.ElideRight
+                  }
+
+                  Text {
+                    id: closeEdit
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "CLOSE"
+                    color: closeEditMouse.containsMouse
+                      ? Commons.Color.accent
+                      : Qt.darker(root.contentForeground, 1.5)
+                    font.family: root.contentFontFamily
+                    font.pixelSize: Style.font.caption
+
+                    MouseArea {
+                      id: closeEditMouse
+                      anchors.fill: parent
+                      hoverEnabled: true
+                      cursorShape: Qt.PointingHandCursor
+                      onClicked: root.closeEditor()
+                    }
+                  }
+                }
+
+                Row {
+                  spacing: Style.space(10)
+
+                  Text {
+                    width: Style.space(58)
+                    text: "TIMEOUT"
+                    color: Qt.darker(root.contentForeground, 1.5)
+                    font.family: root.contentFontFamily
+                    font.pixelSize: Style.font.caption
+                  }
+                  EditorChip {
+                    label: "1s"
+                    baseColor: root.contentForeground
+                    baseFont: root.contentFontFamily
+                    onTapped: root.applyEdit({ timeout: 1 })
+                  }
+                  EditorChip {
+                    label: "3s"
+                    baseColor: root.contentForeground
+                    baseFont: root.contentFontFamily
+                    onTapped: root.applyEdit({ timeout: 3 })
+                  }
+                  EditorChip {
+                    label: "10s"
+                    baseColor: root.contentForeground
+                    baseFont: root.contentFontFamily
+                    onTapped: root.applyEdit({ timeout: 10 })
+                  }
+                  EditorChip {
+                    label: "30s"
+                    baseColor: root.contentForeground
+                    baseFont: root.contentFontFamily
+                    onTapped: root.applyEdit({ timeout: 30 })
+                  }
+                }
+
+                Row {
+                  spacing: Style.space(10)
+
+                  Text {
+                    width: Style.space(58)
+                    text: "PORT"
+                    color: Qt.darker(root.contentForeground, 1.5)
+                    font.family: root.contentFontFamily
+                    font.pixelSize: Style.font.caption
+                  }
+                  EditorChip {
+                    label: "default"
+                    baseColor: root.contentForeground
+                    baseFont: root.contentFontFamily
+                    onTapped: root.applyEdit({ port: null })
+                  }
+                  EditorChip {
+                    label: "1024"
+                    baseColor: root.contentForeground
+                    baseFont: root.contentFontFamily
+                    onTapped: root.applyEdit({ port: 1024 })
+                  }
+                  EditorChip {
+                    label: "5025"
+                    baseColor: root.contentForeground
+                    baseFont: root.contentFontFamily
+                    onTapped: root.applyEdit({ port: 5025 })
+                  }
+                }
+
+                Row {
+                  spacing: Style.space(10)
+
+                  Text {
+                    width: Style.space(58)
+                    text: "LINK"
+                    color: Qt.darker(root.contentForeground, 1.5)
+                    font.family: root.contentFontFamily
+                    font.pixelSize: Style.font.caption
+                  }
+                  EditorChip {
+                    label: "VXI-11"
+                    baseColor: root.contentForeground
+                    baseFont: root.contentFontFamily
+                    onTapped: root.applyEdit({ transport: "vxi11" })
+                  }
+                  EditorChip {
+                    label: "raw"
+                    baseColor: root.contentForeground
+                    baseFont: root.contentFontFamily
+                    onTapped: root.applyEdit({ transport: "raw" })
+                  }
+                  EditorChip {
+                    label: "USB"
+                    baseColor: root.contentForeground
+                    baseFont: root.contentFontFamily
+                    onTapped: root.applyEdit({ transport: "usb" })
+                  }
+                }
+
               }
             }
           }
@@ -1098,6 +1357,29 @@ Panel {
           }
         }
       }
+    }
+  }
+
+  // A small tappable chip used by the inline instrument editor.
+  component EditorChip: Text {
+    id: chip
+    property string label: ""
+    property color baseColor: Commons.Color.foreground
+    property string baseFont: ""
+    signal tapped()
+
+    text: chip.label
+    color: chipMouse.containsMouse ? Commons.Color.accent : Qt.darker(chip.baseColor, 1.35)
+    font.family: chip.baseFont
+    font.pixelSize: Style.font.caption
+    font.bold: chipMouse.containsMouse
+
+    MouseArea {
+      id: chipMouse
+      anchors.fill: parent
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onClicked: chip.tapped()
     }
   }
 }

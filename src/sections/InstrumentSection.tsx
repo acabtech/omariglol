@@ -21,6 +21,14 @@ import { translateError } from "@/lib/errors";
 import type { DriverCommand, InstrumentDriver, PanelProps } from "@/lib/types";
 import { useWorkspace } from "@/state/workspace";
 
+/** A translated error, including the recovery hint when there is one. */
+function describeError(err: unknown): string {
+  const translated = translateError(toCommandError(err));
+  return translated.recovery
+    ? `${translated.message} ${translated.recovery}`
+    : translated.message;
+}
+
 /** Commands promoted to the quick-action row, in order. */
 const QUICK_ACTIONS = [
   "run",
@@ -55,7 +63,7 @@ export default function InstrumentSection({ onGoToTopology }: PanelProps) {
         const loaded = await api.instrumentDriver(selected.id);
         if (!disposed) setDriver(loaded);
       } catch (err) {
-        if (!disposed) setError(translateError(toCommandError(err)).message);
+        if (!disposed) setError(describeError(err));
       } finally {
         if (!disposed) setLoading(false);
       }
@@ -81,7 +89,7 @@ export default function InstrumentSection({ onGoToTopology }: PanelProps) {
         }
         await refreshTimeline();
       } catch (err) {
-        setError(translateError(toCommandError(err)).message);
+        setError(describeError(err));
       } finally {
         setBusy(null);
       }

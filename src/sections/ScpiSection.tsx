@@ -84,7 +84,12 @@ export default function ScpiSection({ onGoToTopology }: PanelProps) {
       await refreshTimeline();
     } catch (err) {
       const translated = translateError(toCommandError(err));
-      pushLine(`error: ${translated.message}`, "error");
+      pushLine(
+        `error: ${translated.message}${
+          translated.recovery ? ` ${translated.recovery}` : ""
+        }`,
+        "error",
+      );
     } finally {
       setSending(false);
       inputRef.current?.focus();

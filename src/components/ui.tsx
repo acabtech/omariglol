@@ -9,6 +9,8 @@
 import { useEffect, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
 
 import { cx } from "@/lib/cx";
+import { translateError } from "@/lib/errors";
+import type { CommandError } from "@/lib/types";
 
 /* -------------------------------------------------------------------------
  * Spinner
@@ -183,6 +185,33 @@ export function Alert({ tone = "info", title, children, onDismiss }: AlertProps)
         </button>
       )}
     </div>
+  );
+}
+
+/**
+ * An error alert that always carries the translated recovery hint.
+ *
+ * The recovery sentence is part of the error contract (UX journey §7.1), not
+ * an optional extra, so every panel that shows an error uses this instead of
+ * printing the bare message.
+ */
+export function ErrorAlert({
+  error,
+  title,
+  onDismiss,
+}: {
+  error: CommandError;
+  title?: string;
+  onDismiss?: () => void;
+}) {
+  const translated = translateError(error);
+  return (
+    <Alert tone="error" title={title} onDismiss={onDismiss}>
+      {translated.message}
+      {translated.recovery && (
+        <span className="alert__recovery"> {translated.recovery}</span>
+      )}
+    </Alert>
   );
 }
 

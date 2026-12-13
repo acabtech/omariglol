@@ -10,10 +10,9 @@ import { useCallback, useState } from "react";
 
 import { Field, Select, TextInput } from "@/components/Field";
 import { Section } from "@/components/Section";
-import { Alert, Badge, Button, ConfirmButton, EmptyState } from "@/components/ui";
+import { Badge, Button, ConfirmButton, EmptyState, ErrorAlert } from "@/components/ui";
 import { statusFor, stateLabel } from "@/components/TopologyView";
 import { StatusDot } from "@/components/ui";
-import { translateError } from "@/lib/errors";
 import { useWorkspace } from "@/state/workspace";
 
 export default function WorkspaceSection() {
@@ -71,8 +70,6 @@ export default function WorkspaceSection() {
     [disconnectInstrument],
   );
 
-  const errorText = error ? translateError(error) : null;
-
   return (
     <Section
       id="workspace"
@@ -84,10 +81,8 @@ export default function WorkspaceSection() {
         </Button>
       }
     >
-      {errorText && (
-        <Alert tone="error" title="Workspace error" onDismiss={clearError}>
-          {errorText.message}
-        </Alert>
+      {error && (
+        <ErrorAlert title="Workspace error" error={error} onDismiss={clearError} />
       )}
 
       <div className="form-grid">

@@ -61,7 +61,7 @@ const TRANSLATIONS: Record<string, TranslatedError> = {
   },
   "no-session": {
     message: "No instrument connected.",
-    recovery: "Open one from Search.",
+    recovery: "Add or connect one in the Workspace or Discovery panel.",
   },
   python: {
     message: "The script raised a Python exception.",

@@ -11,8 +11,7 @@ import { useCallback, useState } from "react";
 
 import { Checkbox, Field, NumberInput, Select, TextInput } from "@/components/Field";
 import { Section } from "@/components/Section";
-import { Alert, Badge, Button, ConfirmButton, EmptyState } from "@/components/ui";
-import { translateError } from "@/lib/errors";
+import { Badge, Button, ConfirmButton, EmptyState, ErrorAlert } from "@/components/ui";
 import { formatUsbSelector } from "@/lib/format";
 import type { Transport } from "@/lib/types";
 import { useWorkspace } from "@/state/workspace";
@@ -87,8 +86,6 @@ export default function DiscoverySection() {
     setManualPort("");
   }, [addInstrument, manualAddress, manualPort, manualTransport, timeoutSecs]);
 
-  const errorText = error ? translateError(error) : null;
-
   return (
     <Section
       id="discovery"
@@ -100,10 +97,8 @@ export default function DiscoverySection() {
         </Button>
       }
     >
-      {errorText && (
-        <Alert tone="error" title="Discovery error" onDismiss={clearError}>
-          {errorText.message}
-        </Alert>
+      {error && (
+        <ErrorAlert title="Discovery error" error={error} onDismiss={clearError} />
       )}
 
       <div className="network-card">

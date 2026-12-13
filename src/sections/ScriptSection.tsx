@@ -12,10 +12,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Chart, type ChartSample, type ChartType } from "@/components/Chart";
 import { Console, type ConsoleLine } from "@/components/Console";
 import { Section } from "@/components/Section";
-import { Alert, Button } from "@/components/ui";
+import { Alert, Button, ErrorAlert } from "@/components/ui";
 import * as api from "@/lib/api";
 import { toCommandError } from "@/lib/api";
-import { translateError } from "@/lib/errors";
 import { fileTimestamp } from "@/lib/format";
 import type { CommandError, PanelProps, ScriptEvent } from "@/lib/types";
 import { useWorkspace } from "@/state/workspace";
@@ -163,8 +162,6 @@ export default function ScriptSection({ onGoToTopology }: PanelProps) {
     URL.revokeObjectURL(url);
   }, [source]);
 
-  const errorText = error ? translateError(error) : null;
-
   return (
     <Section
       id="script"
@@ -205,11 +202,7 @@ export default function ScriptSection({ onGoToTopology }: PanelProps) {
         </Alert>
       )}
 
-      {errorText && (
-        <Alert tone="error" title="Script failed">
-          {errorText.message}
-        </Alert>
-      )}
+      {error && <ErrorAlert title="Script failed" error={error} />}
 
       <div className="script">
         <div className="script__editor">

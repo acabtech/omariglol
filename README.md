@@ -60,7 +60,7 @@ Three frontends over one protocol core:
 
 Full detail in [`docs/architecture.md`](docs/architecture.md).
 
-## Feature set (0.2.0)
+## Feature set (0.2.1)
 
 The CLI mirrors `lxi-tools`, with Python in place of Lua:
 
@@ -195,8 +195,8 @@ the `daq` driver kind in `riglol usb list`.
 
 ## Roadmap
 
-- **0.1.x** — the feature set above; the current release is 0.2.0.
-- **0.2.0** — scripting depth: a saved snippet library and a headless daemon so
+- **0.2.x** — the feature set above; the current release is 0.2.1.
+- **0.3.0** — scripting depth: a saved snippet library and a headless daemon so
   scripts can share one instrument connection. Live charts, CSV logging and
   multi-instrument workspace scripts have already landed.
 - **Later** — a broader instrument profile database, screenshot diffing, LXI

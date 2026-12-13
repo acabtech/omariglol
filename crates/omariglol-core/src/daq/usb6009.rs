@@ -207,16 +207,20 @@ impl Usb6009 {
                     .map_err(|err| Error::Usb(err.to_string()))?;
                 detached_kernel_driver = true;
             }
-            handle
-                .claim_interface(INTERFACE)
-                .map_err(|err| Error::Daq {
+            if let Err(err) = handle.claim_interface(INTERFACE) {
+                // Don't leave the kernel driver detached behind a failed open.
+                if detached_kernel_driver {
+                    let _ = handle.attach_kernel_driver(INTERFACE);
+                }
+                return Err(Error::Daq {
                     code: ERR_DEVICE_UNAVAILABLE,
                     message: format!(
                         "USB-6009 interface {INTERFACE} cannot be claimed: {err} \
                          (the device is busy — a VM passthrough or another DAQ program \
                          is holding it)"
                     ),
-                })?;
+                });
+            }
 
             // The settle quirk (see OPEN_SETTLE): writes issued right after
             // claim are swallowed by the device.
@@ -405,11 +409,14 @@ impl Usb6009 {
         self.write_bulk_all(EP1_OUT, &frame)?;
 
         let ack = self.recv_framed()?;
-        if ack.len() < ACK_PAYLOAD.len() || ack[..ACK_PAYLOAD.len()] != ACK_PAYLOAD {
+        // Like librenidaq's nidaq_usb6009_cmd: exactly the standard 6-byte
+        // ACK. A longer (extended) ACK here means the command/response
+        // stream is out of sync, not a success.
+        if !is_standard_ack(&ack) {
             return Err(Error::Daq {
                 code: ERR_UNEXPECTED_ACK,
                 message: format!(
-                    "unexpected ACK {ack:02x?} (expected {}..)",
+                    "unexpected ACK {ack:02x?} (expected exactly {})",
                     ACK_PAYLOAD.as_hex()
                 ),
             });
@@ -528,6 +535,13 @@ pub fn ai_volts_from_code(code: u16) -> f64 {
     (signed - AI_ONDEMAND_INTERCEPT) / AI_ONDEMAND_SLOPE
 }
 
+/// Whether `ack` is exactly the standard 6-byte ACK. Extended ACKs are
+/// valid only for the commands that request them (DIO and counter reads),
+/// which parse them directly instead of going through [`Usb6009::cmd`].
+fn is_standard_ack(ack: &[u8]) -> bool {
+    ack == ACK_PAYLOAD.as_slice()
+}
+
 /// Helper trait for hex-formatting the ACK in error messages.
 trait HexSlice {
     fn as_hex(&self) -> String;
@@ -588,6 +602,22 @@ mod tests {
     fn test_code_model_clamps() {
         assert_eq!(ao_code_from_volts(-100.0), 0x8000);
         assert_eq!(ao_code_from_volts(100.0), 0x7fff);
+    }
+
+    /// The standard ACK check is exact-length, like librenidaq's
+    /// `nidaq_usb6009_cmd` (`n != sizeof(ACK_PAYLOAD)` is an error): the
+    /// 10-byte extended ACKs of the DIO/counter reads must not pass it.
+    #[test]
+    fn test_standard_ack_is_exact() {
+        assert!(is_standard_ack(&ACK_PAYLOAD));
+        // Captured DIO read ACK (extended, value byte) and counter read ACK.
+        assert!(!is_standard_ack(&[
+            0x01, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x03, 0xff, 0x00
+        ]));
+        assert!(!is_standard_ack(&[
+            0x01, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00
+        ]));
+        assert!(!is_standard_ack(&ACK_PAYLOAD[..5]), "truncated");
     }
 
     /// The AI on-demand template shapes, pinned against librenidaq's C

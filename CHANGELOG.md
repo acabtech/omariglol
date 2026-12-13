@@ -42,6 +42,16 @@ semantic versioning.
   read 0 on both sides and only the frames are gated) — 12 EP1 frames
   byte-identical across the two backends.
 
+### Fixed
+
+- **DAQ command ACKs are now length-exact.** `Usb6009::cmd` accepted any
+  ACK that started with the standard 6-byte payload; librenidaq's
+  `nidaq_usb6009_cmd` requires exactly 6 bytes, so a longer (extended)
+  ACK now reports `-5005` instead of being silently treated as success.
+- **A failed USB-6009 interface claim reattaches the kernel driver.**
+  Previously a busy device left the kernel driver detached after the open
+  error; now it is reattached before the error is returned.
+
 ## [0.1.8] — 2026-11-17
 
 Redesigned desktop and plugin UI, USB backend hardening, and the two reported

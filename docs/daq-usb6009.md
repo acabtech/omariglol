@@ -59,24 +59,23 @@ All feature-gated like the existing `usb` feature:
 | 3 | Discovery + driver + scripting bindings | device shows up in `riglol discover` |
 | 4 | GUI/plugin surfaces, packaging/doctor | — |
 
-**Status (2026-12-11): phase 1 shipped for AO, AI, DIO and counter on demand.**
-`crates/omariglol-core/src/daq/` exists behind the `daq` cargo feature
-(default on), and the CLI has `riglol daq list`, `riglol daq set
-<ao0|ao1> <volts>`, `riglol daq read` (one on-demand ai0 reading,
-printed as volts + raw ADC code), `riglol daq dio read|write|dir`
-(digital port0), and `riglol daq count --reads N` (ctr0 edge counting).
-The AO gate passed in round 10; the
-AI gate passed in round 11 (`tools/conformance.py --ai N` on the
-librenidaq side): 95 EP1 frames byte-identical across the two backends,
-EP2 ADC codes within loopback noise. The DIO gate passed in round 12
-(`tools/conformance.py --dio`): 12 EP1 frames byte-identical,
-including the extended read ACK carrying the port value. The counter
-gate passed in round 13 (`tools/conformance.py --counter N`): 12 EP1
-frames byte-identical, count ACKs included (PFI0 unwired, so nonzero
-counts are not gated). The AI
-template's ARM frame (`00 14 02 03`) gets no EP1 ACK — its response is
-the 2-byte ADC result itself on EP2 IN, exactly as librenidaq captured
-it.
+**Status (2026-12-11): phase 1 shipped for AO, AI, DIO and counter on
+demand.** `crates/omariglol-core/src/daq/` exists behind the `daq` cargo
+feature (default on), and the CLI has `riglol daq list`, `riglol daq set
+<ao0|ao1> <volts>`, `riglol daq read` (one on-demand ai0 reading, printed
+as volts + raw ADC code), `riglol daq dio read|write|dir` (digital
+port0), and `riglol daq count --reads N` (ctr0 edge counting).
+
+The AO gate passed in round 10; the AI gate passed in round 11
+(`tools/conformance.py --ai N` on the librenidaq side): 95 EP1 frames
+byte-identical across the two backends, EP2 ADC codes within loopback
+noise. The AI template's ARM frame (`00 14 02 03`) gets no EP1 ACK — its
+response is the 2-byte ADC result itself on EP2 IN, exactly as librenidaq
+captured it. The DIO gate passed in round 12 (`tools/conformance.py
+--dio`): 12 EP1 frames byte-identical, including the extended read ACK
+carrying the port value. The counter gate passed in round 13
+(`tools/conformance.py --counter N`): 12 EP1 frames byte-identical,
+count ACKs included (PFI0 unwired, so nonzero counts are not gated).
 
 One deviation from the original plan: instead of a `Transport::Daq` variant
 on the SCPI `Target`/`Session` machinery, the DAQ backend stands beside it

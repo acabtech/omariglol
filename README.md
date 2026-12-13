@@ -182,9 +182,10 @@ queries in the console, and workspace USB reconnects.
   scripts can share one instrument connection. Live charts, CSV logging and
   multi-instrument workspace scripts have already landed. **DAQ support: NI
   USB-6009 driven through
-  [librenidaq](https://github.com/brrrassica/librenidaq) — a new feature-gated
-  `daq` backend in the core (`Transport::Daq`), device discovery, a
-  `Usb6009Driver`, and `omariglol.connect_daq()` in scripts. See
+  [librenidaq](https://github.com/brrrassica/librenidaq) — a feature-gated
+  `daq` backend in the core with `riglol daq list|set|read|dio|count` for
+  AO/AI/DIO/counter on-demand; discovery, a driver layer and
+  `omariglol.connect_daq()` scripting bindings are next. See
   [`docs/daq-usb6009.md`](docs/daq-usb6009.md).**
 - **Later** — a broader instrument profile database, screenshot diffing, LXI
   event/`*SRQ` subscription and HiSLIP.

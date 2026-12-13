@@ -8,7 +8,7 @@
 //! `run` are all wired: the first four to `omariglol-core`, and `run` to the
 //! embedded Python engine in `omariglol-script` (M9).
 
-use std::io::{BufRead, Write};
+use std::io::{BufRead, IsTerminal, Write};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -27,7 +27,7 @@ use omariglol_core::measure;
 use omariglol_core::netconfig;
 use omariglol_core::screenshot;
 use omariglol_core::transport::{self, Session, parse_address, to_hex};
-use omariglol_core::workspace::{Workspace, WorkspaceId, WorkspaceManager};
+use omariglol_core::workspace::{InstrumentUpdate, Workspace, WorkspaceId, WorkspaceManager};
 use omariglol_script::{ScriptEngine, ScriptEvent, ScriptOptions};
 
 /// Process-wide verbosity, set once from the global `-v` flag.
@@ -283,6 +283,49 @@ pub enum WorkspaceCommand {
         #[arg(value_name = "INSTRUMENT")]
         instrument: String,
 
+        /// Do not ask for confirmation.
+        #[arg(long, short = 'y')]
+        yes: bool,
+
+        /// The workspace name or id. Defaults to the active one.
+        #[arg(long, value_name = "NAME")]
+        workspace: Option<String>,
+    },
+
+    /// Edit an instrument that is already in a workspace.
+    Edit {
+        /// Instrument id, label or address.
+        #[arg(value_name = "INSTRUMENT")]
+        instrument: String,
+
+        /// Set a display label (an empty string restores the derived one).
+        #[arg(long, value_name = "LABEL")]
+        label: Option<String>,
+
+        /// Switch the instrument to VXI-11.
+        #[arg(long, conflicts_with_all = ["raw", "usb"])]
+        vxi11: bool,
+
+        /// Switch the instrument to the raw TCP socket.
+        #[arg(long, conflicts_with_all = ["vxi11", "usb"])]
+        raw: bool,
+
+        /// Switch the instrument to USB (USBTMC).
+        #[arg(long, conflicts_with_all = ["vxi11", "raw"])]
+        usb: bool,
+
+        /// Override the port.
+        #[arg(long, value_name = "PORT")]
+        port: Option<u16>,
+
+        /// Clear the port override back to the transport default.
+        #[arg(long, conflicts_with = "port")]
+        clear_port: bool,
+
+        /// Socket timeout in seconds.
+        #[arg(long, value_name = "SECONDS")]
+        timeout: Option<u64>,
+
         /// The workspace name or id. Defaults to the active one.
         #[arg(long, value_name = "NAME")]
         workspace: Option<String>,
@@ -304,6 +347,10 @@ pub enum WorkspaceCommand {
         /// The workspace name or id.
         #[arg(value_name = "NAME")]
         name: String,
+
+        /// Do not ask for confirmation.
+        #[arg(long, short = 'y')]
+        yes: bool,
     },
 }
 
@@ -1481,6 +1528,28 @@ fn resolve_workspace_id(
     }
 }
 
+/// Ask before a destructive workspace command.
+///
+/// A terminal gets a y/N prompt; a script must pass `--yes`, so piped stdin can
+/// never answer by accident.
+fn confirm_destructive(what: &str, yes: bool) -> anyhow::Result<()> {
+    if yes {
+        return Ok(());
+    }
+    if !std::io::stdin().is_terminal() {
+        anyhow::bail!("refusing to {what} without --yes (no terminal to confirm on)");
+    }
+    eprint!("{what}? [y/N] ");
+    std::io::stderr().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    if matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+        Ok(())
+    } else {
+        anyhow::bail!("aborted")
+    }
+}
+
 fn cmd_workspace(args: WorkspaceArgs) -> anyhow::Result<()> {
     let dir = workspace_dir();
     let mut manager = WorkspaceManager::with_dir(&dir);
@@ -1602,6 +1671,7 @@ fn cmd_workspace(args: WorkspaceArgs) -> anyhow::Result<()> {
         }
         WorkspaceCommand::Remove {
             instrument,
+            yes,
             workspace,
         } => {
             let id = resolve_workspace_id(&manager, workspace.as_deref(), &dir)?;
@@ -1622,9 +1692,71 @@ fn cmd_workspace(args: WorkspaceArgs) -> anyhow::Result<()> {
                     )
                 })?;
             let name = target.name.clone();
+            confirm_destructive(&format!("remove {instrument_id} from '{name}'"), yes)?;
             target.remove_instrument(&instrument_id);
             manager.save(&id)?;
             println!("removed {instrument_id} from '{name}'");
+        }
+        WorkspaceCommand::Edit {
+            instrument,
+            label,
+            vxi11,
+            raw,
+            usb,
+            port,
+            clear_port,
+            timeout,
+            workspace,
+        } => {
+            let id = resolve_workspace_id(&manager, workspace.as_deref(), &dir)?;
+            let target = manager.get_mut(&id).expect("resolved above");
+            let instrument_id = target
+                .instruments
+                .iter()
+                .find(|candidate| {
+                    candidate.id.as_str() == instrument
+                        || candidate.label() == instrument
+                        || candidate.device.display_address() == instrument
+                })
+                .map(|candidate| candidate.id.clone())
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "no instrument '{instrument}' in workspace '{}'",
+                        target.name
+                    )
+                })?;
+            let transport = if vxi11 {
+                Some(Transport::Vxi11)
+            } else if raw {
+                Some(Transport::Raw)
+            } else if usb {
+                Some(Transport::Usb)
+            } else {
+                None
+            };
+            let update = InstrumentUpdate {
+                label: label.map(|label| {
+                    if label.trim().is_empty() {
+                        None
+                    } else {
+                        Some(label)
+                    }
+                }),
+                transport,
+                port,
+                clear_port,
+                timeout_secs: timeout,
+            };
+            let name = target.name.clone();
+            let new_id = target
+                .update_instrument(&instrument_id, &update)
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "could not update '{instrument}' (unknown instrument or an id collision)"
+                    )
+                })?;
+            manager.save(&id)?;
+            println!("updated {new_id} in '{name}'");
         }
         WorkspaceCommand::Rename { name, new_name } => {
             let id = resolve_workspace_id(&manager, Some(&name), &dir)?;
@@ -1635,12 +1767,13 @@ fn cmd_workspace(args: WorkspaceArgs) -> anyhow::Result<()> {
             manager.save(&id)?;
             println!("renamed '{old_name}' to '{new_name}'");
         }
-        WorkspaceCommand::Delete { name } => {
+        WorkspaceCommand::Delete { name, yes } => {
             let id = resolve_workspace_id(&manager, Some(&name), &dir)?;
             let label = manager
                 .get(&id)
                 .map(|workspace| workspace.name.clone())
                 .unwrap_or_else(|| id.to_string());
+            confirm_destructive(&format!("delete workspace '{label}' ({id})"), yes)?;
             if !manager.delete(&id) {
                 anyhow::bail!("no workspace '{name}' in {}", dir.display());
             }

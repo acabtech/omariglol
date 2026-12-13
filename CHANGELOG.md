@@ -4,6 +4,31 @@ All notable changes to this project are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 semantic versioning.
 
+## [Unreleased]
+
+### Added
+
+- **Post-add instrument configuration** on every surface: an inline editor in
+  the desktop Workspace panel, `riglol workspace edit`, the inline editor in
+  the Omarchy panel, and `Workspace.configure()` plus `label`/`transport`/
+  `port`/`timeout` setters in Python. Changing the transport re-keys the
+  instrument and moves preset, rule and trigger references with it.
+- **One-step undo** in the desktop app for instrument removal, workspace
+  deletion and clearing the discovery cache.
+- **Python `Workspace` autosave**, a `with Workspace.open(...)` context manager,
+  and `connect=False` on `add_instrument` to register without connecting.
+- **Per-row Add in the Omarchy panel**: Detect is now read-only and nothing
+  enters the workspace without a tap.
+- **`riglol workspace edit`**, and confirmation for `workspace remove`/`delete`
+  (a y/N prompt on a terminal, `--yes` in scripts).
+
+### Fixed
+
+- Python `add_instrument` now honours the transport it was asked for instead of
+  the one inferred from the device's advertised ports.
+- Python `remove_instrument` refuses to drop a connected instrument unless it
+  is disconnected first or `force=True` is passed.
+
 ## [0.2.0] — 2026-12-13
 
 Complete instrument lifecycle and a shell that follows its own design.

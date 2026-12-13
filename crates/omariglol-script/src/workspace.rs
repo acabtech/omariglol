@@ -548,6 +548,31 @@ impl Workspace {
         Ok(())
     }
 
+    /// Remove an instrument from the workspace, closing its session.
+    ///
+    /// This is the counterpart to [`Self::add_instrument`]: a script that
+    /// creates entries can also clean them up. Remember to [`Self::save`] if the
+    /// removal should persist.
+    fn remove_instrument(&self, name: &str) -> PyResult<()> {
+        let mut data = self.data.lock().unwrap();
+        let id = data
+            .resolve_id(name)
+            .ok_or_else(|| PyKeyError::new_err(format!("no instrument '{name}'")))?;
+        if let Some(mut session) = data.sessions.remove(&id) {
+            let _ = session.close();
+        }
+        if !data.inner.remove_instrument(&id) {
+            return Err(PyKeyError::new_err(format!("no instrument '{name}'")));
+        }
+        data.aliases.retain(|_, alias_id| alias_id != &id);
+        data.record(
+            Some(id),
+            TimelineEventKind::Command,
+            format!("removed instrument {name}"),
+        );
+        Ok(())
+    }
+
     /// Query several instruments at once.
     ///
     /// `mapping` maps an instrument (or its name) to a query string.
@@ -1017,6 +1042,18 @@ mod tests {
         assert!(load_workspace(&dir, "missing").is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_workspace_remove_instrument() {
+        let mut core = CoreWorkspace::new("Remove Test");
+        core.add_instrument(omariglol_core::device::Device::manual(
+            "192.168.1.50".parse().unwrap(),
+        ));
+        let workspace = Workspace::from_core(core, None);
+        workspace.remove_instrument("192.168.1.50").unwrap();
+        assert_eq!(workspace.data.lock().unwrap().inner.instruments.len(), 0);
+        assert!(workspace.remove_instrument("192.168.1.50").is_err());
     }
 
     #[test]

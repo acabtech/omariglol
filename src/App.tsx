@@ -12,6 +12,7 @@ import { useScrollSpy } from "@/hooks/useScrollSpy";
 import { useWindowGeometry } from "@/hooks/useWindowGeometry";
 import { PANEL_IDS, PANELS } from "@/lib/types";
 import type { InstrumentState } from "@/lib/types";
+import { CommandPalette } from "@/components/CommandPalette";
 import BenchmarkSection from "@/sections/BenchmarkSection";
 import DiscoverySection from "@/sections/DiscoverySection";
 import InstrumentSection from "@/sections/InstrumentSection";
@@ -103,6 +104,7 @@ function Shell() {
 
   // Rail preferences survive a restart; they are shell preferences, not
   // workspace data, so localStorage is the right store.
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const [railPinned, setRailPinned] = useState(
     () => localStorage.getItem("omariglol.railPinned") === "true",
   );
@@ -114,6 +116,18 @@ function Shell() {
     localStorage.setItem("omariglol.railPinned", String(railPinned));
     localStorage.setItem("omariglol.autoExpand", String(autoExpand));
   }, [railPinned, autoExpand]);
+
+  // Ctrl+K opens the palette from anywhere, including while typing.
+  useEffect(() => {
+    const handler = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setPaletteOpen((open) => !open);
+      }
+    };
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  }, []);
   const collapseTimer = useRef<number | null>(null);
 
   useEffect(() => {
@@ -338,6 +352,15 @@ function Shell() {
           {connectionLabel}
         </span>
         <div className="spacer" />
+        <button
+          className="btn"
+          type="button"
+          aria-keyshortcuts="Control+K"
+          title="Jump to an instrument or panel (Ctrl+K)"
+          onClick={() => setPaletteOpen(true)}
+        >
+          Jump
+        </button>
         <button className="btn btn--primary" type="button" onClick={() => scrollToPanel("discovery")}>
           + Connect
         </button>
@@ -452,6 +475,14 @@ function Shell() {
           </div>
         </section>
       </main>
+
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        instruments={instruments}
+        onSelectInstrument={select}
+        onSelectPanel={scrollToPanel}
+      />
     </div>
   );
 }

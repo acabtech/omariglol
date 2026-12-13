@@ -99,11 +99,21 @@ function Shell() {
   } = useWorkspace();
 
   // Initialise and follow the live theme; source is not surfaced in this shell.
-  void useState<string>("…");
-  useScrollSpy(PANEL_IDS, 120);
+  const activePanel = useScrollSpy(PANEL_IDS, 120);
 
-  const [railPinned, setRailPinned] = useState(false);
-  const [autoExpand, setAutoExpand] = useState(true);
+  // Rail preferences survive a restart; they are shell preferences, not
+  // workspace data, so localStorage is the right store.
+  const [railPinned, setRailPinned] = useState(
+    () => localStorage.getItem("omariglol.railPinned") === "true",
+  );
+  const [autoExpand, setAutoExpand] = useState(
+    () => localStorage.getItem("omariglol.autoExpand") !== "false",
+  );
+
+  useEffect(() => {
+    localStorage.setItem("omariglol.railPinned", String(railPinned));
+    localStorage.setItem("omariglol.autoExpand", String(autoExpand));
+  }, [railPinned, autoExpand]);
   const collapseTimer = useRef<number | null>(null);
 
   useEffect(() => {
@@ -179,6 +189,13 @@ function Shell() {
   }, []);
 
   const goToTopology = useCallback(() => scrollToPanel("workspace"), [scrollToPanel]);
+
+  // The rail doubles as the scroll-spy readout: the view currently in the
+  // viewport is the one marked current.
+  const viewLink = (id: string) => ({
+    className: `rail-item${activePanel === id ? " active" : ""}`,
+    "aria-current": activePanel === id ? ("true" as const) : undefined,
+  });
 
   useSectionShortcuts(
     useCallback(
@@ -258,19 +275,23 @@ function Shell() {
           <span className="txt">Views</span>
         </div>
 
-        <a className="rail-item" href="#workspace" title="Workspace" onClick={(e) => { e.preventDefault(); scrollToPanel("workspace"); }}>
+        <a {...viewLink("workspace")} href="#workspace" title="Workspace" onClick={(e) => { e.preventDefault(); scrollToPanel("workspace"); }}>
           <span className="ico" aria-hidden="true">▣</span>
           <span className="txt">Workspace</span>
         </a>
-        <a className="rail-item" href="#discovery" title="Discovery" onClick={(e) => { e.preventDefault(); scrollToPanel("discovery"); }}>
+        <a {...viewLink("discovery")} href="#discovery" title="Discovery" onClick={(e) => { e.preventDefault(); scrollToPanel("discovery"); }}>
           <span className="ico" aria-hidden="true">⌕</span>
           <span className="txt">Discovery</span>
         </a>
-        <a className="rail-item" href="#scpi" title="SCPI Console" onClick={(e) => { e.preventDefault(); scrollToPanel("scpi"); }}>
+        <a {...viewLink("instrument")} href="#instrument" title="Instrument" onClick={(e) => { e.preventDefault(); scrollToPanel("instrument"); }}>
+          <span className="ico" aria-hidden="true">◎</span>
+          <span className="txt">Instrument</span>
+        </a>
+        <a {...viewLink("scpi")} href="#scpi" title="SCPI Console" onClick={(e) => { e.preventDefault(); scrollToPanel("scpi"); }}>
           <span className="ico mono" aria-hidden="true">&gt;_</span>
           <span className="txt">SCPI Console</span>
         </a>
-        <a className="rail-item" href="#screenshot" title="Screenshot" onClick={(e) => { e.preventDefault(); scrollToPanel("screenshot"); }}>
+        <a {...viewLink("screenshot")} href="#screenshot" title="Screenshot" onClick={(e) => { e.preventDefault(); scrollToPanel("screenshot"); }}>
           <span className="ico" aria-hidden="true">
             <svg viewBox="0 0 24 24">
               <path d="M4 7h3l2-2h6l2 2h3a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2z" />
@@ -280,7 +301,7 @@ function Shell() {
           </span>
           <span className="txt">Screenshot</span>
         </a>
-        <a className="rail-item" href="#benchmark" title="Benchmark" onClick={(e) => { e.preventDefault(); scrollToPanel("benchmark"); }}>
+        <a {...viewLink("benchmark")} href="#benchmark" title="Benchmark" onClick={(e) => { e.preventDefault(); scrollToPanel("benchmark"); }}>
           <span className="ico" aria-hidden="true">
             <svg viewBox="0 0 24 24">
               <path d="M12 13V8" />
@@ -291,7 +312,7 @@ function Shell() {
           </span>
           <span className="txt">Benchmark</span>
         </a>
-        <a className="rail-item" href="#timeline" title="Timeline" onClick={(e) => { e.preventDefault(); scrollToPanel("timeline"); }}>
+        <a {...viewLink("timeline")} href="#timeline" title="Timeline" onClick={(e) => { e.preventDefault(); scrollToPanel("timeline"); }}>
           <span className="ico" aria-hidden="true">
             <svg viewBox="0 0 24 24">
               <circle cx="12" cy="12" r="8" />
@@ -301,7 +322,7 @@ function Shell() {
           </span>
           <span className="txt">Timeline</span>
         </a>
-        <a className="rail-item" href="#script" title="Script" onClick={(e) => { e.preventDefault(); scrollToPanel("script"); }}>
+        <a {...viewLink("script")} href="#script" title="Script" onClick={(e) => { e.preventDefault(); scrollToPanel("script"); }}>
           <span className="ico mono" aria-hidden="true">{"{ }"}</span>
           <span className="txt">Script</span>
         </a>

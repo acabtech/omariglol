@@ -135,7 +135,7 @@ The panel has four things:
    `workspace`, which is passed through as `--workspace` — creating a `Default`
    one when none exists, so the trigger's `riglol measure` actually sees them;
 3. the **workspace instrument list**, with each instrument's last reading or
-   error;
+   error, and a `×` that removes it from the workspace (the inverse of Detect);
 4. a clickable **script card**: `NO SCRIPT` opens a zenity file picker, a loaded
    script runs, and `CHANGE` picks another. The selected path is written back
    to the widget's `shell.json` entry.

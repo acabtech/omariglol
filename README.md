@@ -60,7 +60,7 @@ Three frontends over one protocol core:
 
 Full detail in [`docs/architecture.md`](docs/architecture.md).
 
-## Feature set (0.1.9)
+## Feature set (0.2.0)
 
 The CLI mirrors `lxi-tools`, with Python in place of Lua:
 
@@ -74,7 +74,7 @@ The CLI mirrors `lxi-tools`, with Python in place of Lua:
 | `riglol usb list` | implemented | Enumerate USB instruments and their USBTMC interface status |
 | `riglol run` | implemented | Execute a Python measurement script |
 | `riglol driver` | implemented | Show the named command surface for an instrument, including the NanoVNA-H USBFix profile |
-| `riglol workspace` | implemented | List, create and inspect saved workspaces |
+| `riglol workspace` | implemented | Full lifecycle: list, create, show, use, add, remove, rename and delete saved workspaces (`--json` where useful) |
 | `riglol measure` | implemented | Measure every instrument in a workspace in parallel |
 | `riglol autoscale` | implemented | Autoscale every capable instrument in a workspace |
 
@@ -195,7 +195,7 @@ the `daq` driver kind in `riglol usb list`.
 
 ## Roadmap
 
-- **0.1.x** — the feature set above; the current release is 0.1.9.
+- **0.1.x** — the feature set above; the current release is 0.2.0.
 - **0.2.0** — scripting depth: a saved snippet library and a headless daemon so
   scripts can share one instrument connection. Live charts, CSV logging and
   multi-instrument workspace scripts have already landed.

@@ -5,13 +5,14 @@
  * task surfaces. All existing workspace state and panel functionality are preserved.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useSectionShortcuts } from "@/hooks/useKeyboardShortcuts";
 import { useScrollSpy } from "@/hooks/useScrollSpy";
 import { useWindowGeometry } from "@/hooks/useWindowGeometry";
 import { PANEL_IDS, PANELS } from "@/lib/types";
 import type { InstrumentState } from "@/lib/types";
+import { ActivityDrawer } from "@/components/ActivityDrawer";
 import { CommandPalette } from "@/components/CommandPalette";
 import BenchmarkSection from "@/sections/BenchmarkSection";
 import DiscoverySection from "@/sections/DiscoverySection";
@@ -97,6 +98,8 @@ function Shell() {
     select,
     connectInstrument,
     disconnectInstrument,
+    timeline,
+    refreshTimeline,
   } = useWorkspace();
 
   // Initialise and follow the live theme; source is not surfaced in this shell.
@@ -105,6 +108,7 @@ function Shell() {
   // Rail preferences survive a restart; they are shell preferences, not
   // workspace data, so localStorage is the right store.
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [activityOpen, setActivityOpen] = useState(false);
   const [railPinned, setRailPinned] = useState(
     () => localStorage.getItem("omariglol.railPinned") === "true",
   );
@@ -128,6 +132,27 @@ function Shell() {
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
   }, []);
+
+  // Ctrl+` toggles the activity drawer from anywhere.
+  useEffect(() => {
+    const handler = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key === "`") {
+        event.preventDefault();
+        setActivityOpen((open) => !open);
+      }
+    };
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  }, []);
+
+  const instrumentLabels = useMemo(
+    () =>
+      Object.fromEntries(
+        instruments.map((instrument) => [instrument.id, instrument.label]),
+      ),
+    [instruments],
+  );
+
   const collapseTimer = useRef<number | null>(null);
 
   useEffect(() => {
@@ -361,6 +386,15 @@ function Shell() {
         >
           Jump
         </button>
+        <button
+          className="btn"
+          type="button"
+          aria-keyshortcuts="Control+`"
+          title="Activity timeline (Ctrl+`)"
+          onClick={() => setActivityOpen(true)}
+        >
+          Activity
+        </button>
         <button className="btn btn--primary" type="button" onClick={() => scrollToPanel("discovery")}>
           + Connect
         </button>
@@ -482,6 +516,13 @@ function Shell() {
         instruments={instruments}
         onSelectInstrument={select}
         onSelectPanel={scrollToPanel}
+      />
+      <ActivityDrawer
+        open={activityOpen}
+        onClose={() => setActivityOpen(false)}
+        events={timeline}
+        instrumentLabels={instrumentLabels}
+        onRefresh={() => void refreshTimeline()}
       />
     </div>
   );

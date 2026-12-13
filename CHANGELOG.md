@@ -4,6 +4,19 @@ All notable changes to this project are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 semantic versioning.
 
+## [0.1.10] — 2026-12-13
+
+Hardening for long instrument replies.
+
+### Fixed
+
+- VXI-11 and USBTMC receive now enforce the same 32 MiB `MAX_RESPONSE` cap as
+  raw TCP, so a device that never signals end-of-message cannot exhaust memory
+  (#34, #35).
+- Waveform capture validates the point count in the instrument preamble and
+  caps the accumulated payload bytes, so a malformed `:WAV:PRE?` response cannot
+  drive an unbounded chunk loop (#40).
+
 ## [0.1.9] — 2026-11-17
 
 First-class detection and identity for non-SCPI USB instruments, starting with

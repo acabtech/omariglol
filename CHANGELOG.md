@@ -49,6 +49,12 @@ Complete instrument lifecycle and a shell that follows its own design.
 - Every error alert carries its recovery hint, and the stale "Open one from
   Search" copy is gone.
 - `riglol measure`/`autoscale` exit non-zero when nothing succeeded.
+- VXI-11 and USBTMC receive now enforce the same 32 MiB `MAX_RESPONSE` cap as
+  raw TCP, so a device that never signals end-of-message cannot exhaust memory
+  (#34, #35).
+- Waveform capture validates the point count in the instrument preamble and
+  caps the accumulated payload bytes, so a malformed `:WAV:PRE?` response cannot
+  drive an unbounded chunk loop (#40).
 
 ## [0.1.9] — 2026-11-17
 

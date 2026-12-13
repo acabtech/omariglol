@@ -782,7 +782,7 @@ fn print_table(headers: &[&str], rows: &[Vec<String>]) {
 fn cmd_scpi(args: ScpiArgs) -> anyhow::Result<()> {
     let mut session = open_session(
         &args.address,
-        select_transport(args.raw, args.usb),
+        select_transport(&args.address, args.raw, args.usb),
         args.port,
         args.timeout,
     )?;
@@ -799,8 +799,11 @@ fn cmd_scpi(args: ScpiArgs) -> anyhow::Result<()> {
 }
 
 /// Pick the transport for a command that defaults to VXI-11.
-fn select_transport(raw: bool, usb: bool) -> Transport {
-    if usb {
+///
+/// A `usb:...` address is enough on its own: requiring `--usb` as well was
+/// pure ceremony. An explicit `--raw` still wins over the prefix inference.
+fn select_transport(address: &str, raw: bool, usb: bool) -> Transport {
+    if usb || (!raw && address.trim_start().starts_with("usb:")) {
         Transport::Usb
     } else if raw {
         Transport::Raw
@@ -906,7 +909,8 @@ fn interactive(session: &mut Session, hex: bool) -> anyhow::Result<()> {
 fn cmd_screenshot(args: ScreenshotArgs) -> anyhow::Result<()> {
     let timeout = Duration::from_secs(args.timeout);
 
-    if args.usb {
+    let usb_address = args.address.trim_start().starts_with("usb:");
+    if args.usb || (usb_address && !args.raw && !args.vxi11) {
         // USBTMC carries the same IEEE-488.2 block as the network transports.
         let device = Device::from_address(&args.address, Transport::Usb)?;
         let target = Target::from_device(&device, Transport::Usb).with_timeout(timeout);
@@ -986,7 +990,7 @@ fn finish_screenshot(
 fn cmd_capture(args: CaptureArgs) -> anyhow::Result<()> {
     let mut session = open_session(
         &args.address,
-        select_transport(args.raw, args.usb),
+        select_transport(&args.address, args.raw, args.usb),
         args.port,
         args.timeout,
     )?;
@@ -1055,7 +1059,7 @@ fn cmd_capture(args: CaptureArgs) -> anyhow::Result<()> {
 // ---------------------------------------------------------------------------
 
 fn cmd_benchmark(args: BenchmarkArgs) -> anyhow::Result<()> {
-    let transport_kind = select_transport(args.raw, args.usb);
+    let transport_kind = select_transport(&args.address, args.raw, args.usb);
     let device = Device::from_address(&args.address, transport_kind)?;
     let mut target =
         Target::from_device(&device, transport_kind).with_timeout(Duration::from_secs(3));
@@ -1207,7 +1211,7 @@ fn cmd_run(args: RunArgs) -> anyhow::Result<()> {
 fn cmd_driver(args: DriverArgs) -> anyhow::Result<()> {
     let mut session = open_session(
         &args.address,
-        select_transport(args.raw, args.usb),
+        select_transport(&args.address, args.raw, args.usb),
         args.port,
         args.timeout,
     )?;
@@ -1583,7 +1587,7 @@ fn cmd_workspace(args: WorkspaceArgs) -> anyhow::Result<()> {
             workspace,
         } => {
             let id = resolve_workspace_id(&manager, workspace.as_deref(), &dir)?;
-            let transport = select_transport(raw, usb);
+            let transport = select_transport(&address, raw, usb);
             let mut device = Device::from_address(&address, transport)?;
             match transport {
                 Transport::Vxi11 => device.vxi11_port = port,
@@ -1696,6 +1700,12 @@ fn cmd_measure(args: MeasureArgs) -> anyhow::Result<()> {
     // so progress goes to stderr and never corrupts the JSON on stdout.
     let dir = snapshot_root().join(snapshot_timestamp());
     capture_workspace_snapshots(workspace, &dir);
+
+    // A report where nothing answered is a failure for a script or CI, even
+    // though the command itself completed.
+    if report.measured() > 0 && report.succeeded() == 0 {
+        std::process::exit(1);
+    }
     Ok(())
 }
 
@@ -1770,6 +1780,11 @@ fn cmd_autoscale(args: AutoscaleArgs) -> anyhow::Result<()> {
     } else {
         print_autoscale_table(&report);
     }
+
+    // Every instrument that was attempted failed: signal it to the caller.
+    if !report.results.is_empty() && report.failed() == report.results.len() {
+        std::process::exit(1);
+    }
     Ok(())
 }
 
@@ -1804,7 +1819,29 @@ fn print_autoscale_table(report: &autoscale::AutoscaleReport) {
 
 #[cfg(test)]
 mod tests {
-    use super::is_query;
+    use super::{is_query, select_transport};
+    use omariglol_core::device::Transport;
+
+    #[test]
+    fn test_usb_prefix_selects_usb_transport() {
+        assert_eq!(
+            select_transport("usb:0x1AB1:0x04CE", false, false),
+            Transport::Usb
+        );
+        assert_eq!(
+            select_transport("192.168.1.50", false, false),
+            Transport::Vxi11
+        );
+        assert_eq!(
+            select_transport("192.168.1.50", true, false),
+            Transport::Raw
+        );
+        // An explicit raw request still wins over the prefix.
+        assert_eq!(
+            select_transport("usb:0x1AB1:0x04CE", true, false),
+            Transport::Raw
+        );
+    }
 
     #[test]
     fn test_query_detection_plain() {

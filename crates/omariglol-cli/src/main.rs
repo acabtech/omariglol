@@ -27,7 +27,7 @@ use omariglol_core::measure;
 use omariglol_core::netconfig;
 use omariglol_core::screenshot;
 use omariglol_core::transport::{self, Session, parse_address, to_hex};
-use omariglol_core::workspace::{Workspace, WorkspaceManager};
+use omariglol_core::workspace::{Workspace, WorkspaceId, WorkspaceManager};
 use omariglol_script::{ScriptEngine, ScriptEvent, ScriptOptions};
 
 /// Process-wide verbosity, set once from the global `-v` flag.
@@ -218,10 +218,14 @@ pub struct WorkspaceArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum WorkspaceCommand {
-    /// List saved workspaces.
-    List,
+    /// List saved workspaces, marking the active one.
+    List {
+        /// Emit JSON instead of a table.
+        #[arg(long)]
+        json: bool,
+    },
 
-    /// Create a new workspace.
+    /// Create a new workspace and make it active.
     Create {
         /// The workspace name.
         #[arg(value_name = "NAME")]
@@ -230,6 +234,73 @@ pub enum WorkspaceCommand {
 
     /// Show a workspace's instruments and artifacts.
     Show {
+        /// The workspace name or id. Defaults to the active one.
+        #[arg(value_name = "NAME")]
+        name: Option<String>,
+
+        /// Emit the workspace as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Make a workspace the active one.
+    Use {
+        /// The workspace name or id.
+        #[arg(value_name = "NAME")]
+        name: String,
+    },
+
+    /// Add an instrument to a workspace.
+    Add {
+        /// Instrument address, e.g. 192.168.1.50 or usb:0x1AB1:0x04CE.
+        #[arg(value_name = "ADDRESS")]
+        address: String,
+
+        /// Use the raw TCP socket instead of VXI-11.
+        #[arg(long)]
+        raw: bool,
+
+        /// Talk to a USB (USBTMC) instrument.
+        #[arg(long, conflicts_with = "raw")]
+        usb: bool,
+
+        /// Override the port.
+        #[arg(long, value_name = "PORT")]
+        port: Option<u16>,
+
+        /// Socket timeout in seconds.
+        #[arg(long, default_value_t = 3, value_name = "SECONDS")]
+        timeout: u64,
+
+        /// The workspace name or id. Defaults to the active one.
+        #[arg(long, value_name = "NAME")]
+        workspace: Option<String>,
+    },
+
+    /// Remove an instrument from a workspace.
+    Remove {
+        /// Instrument id, label or address.
+        #[arg(value_name = "INSTRUMENT")]
+        instrument: String,
+
+        /// The workspace name or id. Defaults to the active one.
+        #[arg(long, value_name = "NAME")]
+        workspace: Option<String>,
+    },
+
+    /// Rename a workspace.
+    Rename {
+        /// The current workspace name or id.
+        #[arg(value_name = "NAME")]
+        name: String,
+
+        /// The new name.
+        #[arg(value_name = "NEW_NAME")]
+        new_name: String,
+    },
+
+    /// Delete a workspace and its saved instruments.
+    Delete {
         /// The workspace name or id.
         #[arg(value_name = "NAME")]
         name: String,
@@ -1384,22 +1455,68 @@ fn snapshot_after_script(script: &Path) {
     capture_workspace_snapshots(workspace, &dir);
 }
 
+/// Resolve a workspace by name or id, defaulting to the active one.
+fn resolve_workspace_id(
+    manager: &WorkspaceManager,
+    name: Option<&str>,
+    dir: &Path,
+) -> anyhow::Result<WorkspaceId> {
+    match name {
+        Some(name) => manager
+            .list()
+            .iter()
+            .find(|workspace| workspace.name == name || workspace.id.as_str() == name)
+            .map(|workspace| workspace.id.clone())
+            .ok_or_else(|| anyhow::anyhow!("no workspace '{name}' in {}", dir.display())),
+        None => manager.active_id().cloned().ok_or_else(|| {
+            anyhow::anyhow!(
+                "no active workspace in {}; create one with `riglol workspace create <name>`",
+                dir.display()
+            )
+        }),
+    }
+}
+
 fn cmd_workspace(args: WorkspaceArgs) -> anyhow::Result<()> {
     let dir = workspace_dir();
     let mut manager = WorkspaceManager::with_dir(&dir);
     manager.load_all()?;
 
     match args.command {
-        WorkspaceCommand::List => {
+        WorkspaceCommand::List { json } => {
+            if json {
+                let items: Vec<serde_json::Value> = manager
+                    .list()
+                    .iter()
+                    .map(|workspace| {
+                        serde_json::json!({
+                            "id": workspace.id.to_string(),
+                            "name": workspace.name,
+                            "instruments": workspace.instruments.len(),
+                            "connected": workspace.connected_count(),
+                            "active": manager.active_id() == Some(&workspace.id),
+                            "modified_ms": workspace.modified_ms,
+                        })
+                    })
+                    .collect();
+                println!("{}", serde_json::to_string_pretty(&items)?);
+                return Ok(());
+            }
             if manager.list().is_empty() {
                 println!("No workspaces in {}.", dir.display());
                 return Ok(());
             }
+            let active = manager.active_id().cloned();
             let rows: Vec<Vec<String>> = manager
                 .list()
                 .iter()
                 .map(|workspace| {
                     vec![
+                        if active.as_ref() == Some(&workspace.id) {
+                            "*".to_string()
+                        } else {
+                            String::new()
+                        },
                         workspace.id.to_string(),
                         workspace.name.clone(),
                         workspace.instruments.len().to_string(),
@@ -1407,20 +1524,29 @@ fn cmd_workspace(args: WorkspaceArgs) -> anyhow::Result<()> {
                     ]
                 })
                 .collect();
-            print_table(&["ID", "NAME", "INSTRUMENTS", "CONNECTED"], &rows);
+            print_table(&["ACTIVE", "ID", "NAME", "INSTRUMENTS", "CONNECTED"], &rows);
         }
         WorkspaceCommand::Create { name } => {
             let id = manager.create(name);
             manager.save(&id)?;
             println!("created {id} in {}", dir.display());
         }
-        WorkspaceCommand::Show { name } => {
+        WorkspaceCommand::Show { name, json } => {
+            let id = resolve_workspace_id(&manager, name.as_deref(), &dir)?;
             let workspace = manager
-                .list()
-                .iter()
-                .find(|workspace| workspace.name == name || workspace.id.as_str() == name)
-                .ok_or_else(|| anyhow::anyhow!("no workspace '{name}' in {}", dir.display()))?;
-            println!("workspace: {} ({})", workspace.name, workspace.id);
+                .get(&id)
+                .ok_or_else(|| anyhow::anyhow!("no workspace '{id}' in {}", dir.display()))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(workspace)?);
+                return Ok(());
+            }
+            let active = manager.active_id() == Some(&workspace.id);
+            println!(
+                "workspace: {} ({}){}",
+                workspace.name,
+                workspace.id,
+                if active { " [active]" } else { "" }
+            );
             println!("instruments: {}", workspace.instruments.len());
             if !workspace.instruments.is_empty() {
                 let rows: Vec<Vec<String>> = workspace
@@ -1441,6 +1567,80 @@ fn cmd_workspace(args: WorkspaceArgs) -> anyhow::Result<()> {
             println!("rules: {}", workspace.rules.len());
             println!("triggers: {}", workspace.triggers.len());
             println!("timeline events: {}", workspace.timeline.len());
+        }
+        WorkspaceCommand::Use { name } => {
+            let id = resolve_workspace_id(&manager, Some(&name), &dir)?;
+            manager.open(&id);
+            let workspace = manager.get(&id).expect("resolved above");
+            println!("active workspace: {} ({})", workspace.name, workspace.id);
+        }
+        WorkspaceCommand::Add {
+            address,
+            raw,
+            usb,
+            port,
+            timeout,
+            workspace,
+        } => {
+            let id = resolve_workspace_id(&manager, workspace.as_deref(), &dir)?;
+            let transport = select_transport(raw, usb);
+            let mut device = Device::from_address(&address, transport)?;
+            match transport {
+                Transport::Vxi11 => device.vxi11_port = port,
+                Transport::Raw => device.raw_port = port,
+                Transport::Usb => {}
+            }
+            let target = manager.get_mut(&id).expect("resolved above");
+            let instrument_id = target.add_instrument_configured(device, transport, port, timeout);
+            let name = target.name.clone();
+            manager.save(&id)?;
+            println!("added {instrument_id} to '{name}'");
+        }
+        WorkspaceCommand::Remove {
+            instrument,
+            workspace,
+        } => {
+            let id = resolve_workspace_id(&manager, workspace.as_deref(), &dir)?;
+            let target = manager.get_mut(&id).expect("resolved above");
+            let instrument_id = target
+                .instruments
+                .iter()
+                .find(|candidate| {
+                    candidate.id.as_str() == instrument
+                        || candidate.label() == instrument
+                        || candidate.device.display_address() == instrument
+                })
+                .map(|candidate| candidate.id.clone())
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "no instrument '{instrument}' in workspace '{}'",
+                        target.name
+                    )
+                })?;
+            let name = target.name.clone();
+            target.remove_instrument(&instrument_id);
+            manager.save(&id)?;
+            println!("removed {instrument_id} from '{name}'");
+        }
+        WorkspaceCommand::Rename { name, new_name } => {
+            let id = resolve_workspace_id(&manager, Some(&name), &dir)?;
+            let target = manager.get_mut(&id).expect("resolved above");
+            let old_name = target.name.clone();
+            target.name = new_name.clone();
+            target.touch();
+            manager.save(&id)?;
+            println!("renamed '{old_name}' to '{new_name}'");
+        }
+        WorkspaceCommand::Delete { name } => {
+            let id = resolve_workspace_id(&manager, Some(&name), &dir)?;
+            let label = manager
+                .get(&id)
+                .map(|workspace| workspace.name.clone())
+                .unwrap_or_else(|| id.to_string());
+            if !manager.delete(&id) {
+                anyhow::bail!("no workspace '{name}' in {}", dir.display());
+            }
+            println!("deleted '{label}' ({id})");
         }
     }
     Ok(())

@@ -14,7 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::device::Device;
+use crate::device::{Device, Transport};
 use crate::instrument::{Instrument, InstrumentId};
 use crate::preset::Preset;
 use crate::rule::Rule;
@@ -129,6 +129,33 @@ impl Workspace {
     /// returns the existing id, so re-adding from discovery is safe.
     pub fn add_instrument(&mut self, device: Device) -> InstrumentId {
         let instrument = Instrument::from_device(device);
+        let id = instrument.id.clone();
+        if self.instrument(&id).is_none() {
+            self.instruments.push(instrument);
+            self.touch();
+        }
+        id
+    }
+
+    /// Add a device with an explicit transport configuration.
+    ///
+    /// [`Self::add_instrument`] infers the transport from the device's
+    /// advertised ports, which is wrong when the caller explicitly asks for
+    /// VXI-11 on a host that advertises no port yet (the portmapper finds it).
+    /// This keeps the instrument id consistent with the configuration actually
+    /// used, instead of inheriting the inferred one.
+    pub fn add_instrument_configured(
+        &mut self,
+        device: Device,
+        transport: Transport,
+        port: Option<u16>,
+        timeout_secs: u64,
+    ) -> InstrumentId {
+        let mut instrument = Instrument::from_device(device);
+        instrument.config.transport = transport;
+        instrument.config.port = port;
+        instrument.config.timeout_secs = timeout_secs;
+        instrument.id = InstrumentId::from_device(&instrument.device, transport);
         let id = instrument.id.clone();
         if self.instrument(&id).is_none() {
             self.instruments.push(instrument);
@@ -357,7 +384,12 @@ impl WorkspaceManager {
             return false;
         }
         if self.active.as_ref() == Some(id) {
-            self.active = None;
+            // Fall forward to another workspace instead of leaving the bench
+            // with no active unit at all.
+            self.active = self
+                .workspaces
+                .first()
+                .map(|workspace| workspace.id.clone());
             self.persist_active();
         }
         if let Some(dir) = &self.dir {
@@ -586,6 +618,17 @@ mod tests {
         assert_eq!(workspace.instruments.len(), 1);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_add_instrument_configured_keeps_explicit_transport() {
+        let mut workspace = Workspace::new("Configured");
+        let id =
+            workspace.add_instrument_configured(device("192.168.1.50"), Transport::Vxi11, None, 7);
+        assert_eq!(id.as_str(), "vxi11:192.168.1.50");
+        let instrument = workspace.instrument(&id).unwrap();
+        assert_eq!(instrument.config.transport, Transport::Vxi11);
+        assert_eq!(instrument.config.timeout_secs, 7);
     }
 
     #[test]

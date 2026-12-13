@@ -100,6 +100,9 @@ function Shell() {
     disconnectInstrument,
     timeline,
     refreshTimeline,
+    undoable,
+    undo,
+    dismissUndo,
   } = useWorkspace();
 
   // Initialise and follow the live theme; source is not surfaced in this shell.
@@ -524,6 +527,22 @@ function Shell() {
         instrumentLabels={instrumentLabels}
         onRefresh={() => void refreshTimeline()}
       />
+      {undoable && (
+        <div className="undo-toast" role="status">
+          <span className="undo-toast__message">{undoable}</span>
+          <button className="btn" type="button" onClick={() => void undo()}>
+            Undo
+          </button>
+          <button
+            className="btn btn--ghost"
+            type="button"
+            aria-label="Dismiss"
+            onClick={dismissUndo}
+          >
+            ×
+          </button>
+        </div>
+      )}
     </div>
   );
 }

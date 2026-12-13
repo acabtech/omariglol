@@ -54,6 +54,7 @@ export interface InstrumentView {
   address: string;
   transport: Transport;
   port?: number;
+  timeout_secs: number;
   state: InstrumentState;
   idn?: string;
   instrument_type: string;

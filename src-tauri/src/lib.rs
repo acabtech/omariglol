@@ -52,8 +52,10 @@ pub fn run() {
             commands::workspace_save,
             commands::workspace_delete,
             commands::workspace_get,
+            commands::workspace_undo,
             // Instrument management.
             commands::workspace_add_instrument,
+            commands::workspace_update_instrument,
             commands::workspace_remove_instrument,
             commands::instrument_list,
             commands::instrument_connect,

@@ -166,6 +166,39 @@ export function workspaceRemoveInstrument(instrumentId: string): Promise<void> {
   return invoke<void>("workspace_remove_instrument", { instrumentId });
 }
 
+/** Arguments for editing an instrument after it was added. */
+export interface UpdateInstrumentArgs {
+  instrumentId: string;
+  /** A new label; an empty string restores the derived one. */
+  label?: string;
+  transport?: Transport;
+  port?: number;
+  /** Clear the explicit port back to the transport default. */
+  clearPort?: boolean;
+  timeoutSecs?: number;
+}
+
+/** Edit an instrument that is already in the active workspace. */
+export function workspaceUpdateInstrument(
+  args: UpdateInstrumentArgs,
+): Promise<InstrumentView> {
+  return invoke<InstrumentView>("workspace_update_instrument", {
+    request: {
+      instrument_id: args.instrumentId,
+      label: args.label ?? null,
+      transport: args.transport ?? null,
+      port: args.port ?? null,
+      clear_port: args.clearPort ?? false,
+      timeout_secs: args.timeoutSecs ?? null,
+    },
+  });
+}
+
+/** Undo the last destructive workspace action. Returns false when there is none. */
+export function workspaceUndo(): Promise<boolean> {
+  return invoke<boolean>("workspace_undo");
+}
+
 /** List all instruments in the active workspace. */
 export function instrumentList(): Promise<InstrumentView[]> {
   return invoke<InstrumentView[]>("instrument_list");

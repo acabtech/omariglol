@@ -13,7 +13,16 @@ import { Section } from "@/components/Section";
 import { Badge, Button, ConfirmButton, EmptyState, ErrorAlert } from "@/components/ui";
 import { statusFor, stateLabel } from "@/components/TopologyView";
 import { StatusDot } from "@/components/ui";
+import type { InstrumentView, Transport } from "@/lib/types";
 import { useWorkspace } from "@/state/workspace";
+
+/** The editable fields of one instrument. */
+interface InstrumentDraft {
+  label: string;
+  transport: Transport;
+  port: string;
+  timeout: string;
+}
 
 export default function WorkspaceSection() {
   const {
@@ -32,11 +41,47 @@ export default function WorkspaceSection() {
     connectInstrument,
     disconnectInstrument,
     removeInstrument,
+    updateInstrument,
   } = useWorkspace();
 
   const [newName, setNewName] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [editing, setEditing] = useState<string | null>(null);
+  const [draft, setDraft] = useState<InstrumentDraft>({
+    label: "",
+    transport: "vxi11",
+    port: "",
+    timeout: "3",
+  });
+
+  const startEdit = useCallback((instrument: InstrumentView) => {
+    setEditing(instrument.id);
+    setDraft({
+      label: instrument.label,
+      transport: instrument.transport,
+      port: instrument.port != null ? String(instrument.port) : "",
+      timeout: String(instrument.timeout_secs),
+    });
+  }, []);
+
+  const saveEdit = useCallback(async () => {
+    if (!editing) return;
+    const port = draft.port.trim();
+    const timeout = Number(draft.timeout);
+    await updateInstrument({
+      instrumentId: editing,
+      label: draft.label,
+      transport: draft.transport,
+      port: port === "" ? undefined : Number(port),
+      clearPort: port === "",
+      timeoutSecs:
+        Number.isFinite(timeout) && timeout > 0
+          ? Math.max(1, Math.round(timeout))
+          : undefined,
+    });
+    setEditing(null);
+  }, [draft, editing, updateInstrument]);
 
   const onCreate = useCallback(async () => {
     const name = newName.trim();
@@ -232,6 +277,17 @@ export default function WorkspaceSection() {
                             onClick={(event) => event.stopPropagation()}
                             onKeyDown={(event) => event.stopPropagation()}
                           >
+                            <Button
+                              variant="ghost"
+                              onClick={() => startEdit(instrument)}
+                            >
+                              Edit
+                            </Button>
+                          </span>
+                          <span
+                            onClick={(event) => event.stopPropagation()}
+                            onKeyDown={(event) => event.stopPropagation()}
+                          >
                             <ConfirmButton
                               variant="ghost"
                               confirmLabel="Confirm"
@@ -247,6 +303,72 @@ export default function WorkspaceSection() {
                 })}
               </tbody>
             </table>
+          </div>
+        )}
+
+        {editing && (
+          <div className="instrument-editor">
+            <h4 className="subgroup__title">Edit instrument</h4>
+            <div className="form-grid">
+              <Field label="Label" htmlFor="instrument-edit-label">
+                <TextInput
+                  id="instrument-edit-label"
+                  placeholder="Leave empty to use the address"
+                  value={draft.label}
+                  onChange={(event) =>
+                    setDraft((prev) => ({ ...prev, label: event.target.value }))
+                  }
+                />
+              </Field>
+              <Field label="Transport" htmlFor="instrument-edit-transport">
+                <Select
+                  id="instrument-edit-transport"
+                  value={draft.transport}
+                  onChange={(event) =>
+                    setDraft((prev) => ({
+                      ...prev,
+                      transport: event.target.value as Transport,
+                    }))
+                  }
+                >
+                  <option value="vxi11">VXI-11</option>
+                  <option value="raw">Raw TCP</option>
+                  <option value="usb">USB (USBTMC)</option>
+                </Select>
+              </Field>
+              <Field label="Port" htmlFor="instrument-edit-port">
+                <TextInput
+                  id="instrument-edit-port"
+                  className="mono"
+                  placeholder="transport default"
+                  value={draft.port}
+                  onChange={(event) =>
+                    setDraft((prev) => ({ ...prev, port: event.target.value }))
+                  }
+                />
+              </Field>
+              <Field label="Timeout (s)" htmlFor="instrument-edit-timeout">
+                <TextInput
+                  id="instrument-edit-timeout"
+                  type="number"
+                  min={1}
+                  value={draft.timeout}
+                  onChange={(event) =>
+                    setDraft((prev) => ({ ...prev, timeout: event.target.value }))
+                  }
+                />
+              </Field>
+            </div>
+            <div className="action-row">
+              <Button variant="primary" onClick={() => void saveEdit()}>
+                Save changes
+              </Button>
+              <Button onClick={() => setEditing(null)}>Cancel</Button>
+              <span className="action-row__hint">
+                Changing the transport re-keys the instrument; presets, rules and
+                triggers follow it.
+              </span>
+            </div>
           </div>
         )}
       </div>

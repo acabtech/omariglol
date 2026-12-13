@@ -45,7 +45,9 @@ use omariglol_core::rule::Rule;
 use omariglol_core::screenshot::{self, ImageFormat, Screenshot};
 use omariglol_core::timeline::{TimelineEvent, TimelineEventKind};
 use omariglol_core::trigger::Trigger;
-use omariglol_core::workspace::{Workspace, WorkspaceId, WorkspaceManager, now_millis};
+use omariglol_core::workspace::{
+    InstrumentUpdate, Workspace, WorkspaceId, WorkspaceManager, now_millis,
+};
 use omariglol_script::{ScriptEngine, ScriptOptions};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, State};
@@ -198,6 +200,15 @@ fn no_workspace() -> CommandError {
 // State
 // ---------------------------------------------------------------------------
 
+/// What the desktop's one-step undo will restore.
+#[derive(Clone)]
+enum UndoEntry {
+    /// A workspace snapshot plus whether it was the active one.
+    Workspace { workspace: Workspace, active: bool },
+    /// The discovery cache entries cleared by the last action.
+    Discovery { entries: Vec<CachedInstrument> },
+}
+
 /// Shared application state.
 ///
 /// Cloning is cheap: every field is an `Arc`, so a clone can be moved into a
@@ -216,6 +227,8 @@ pub struct WorkspaceState {
     benchmark_cancel: Arc<Mutex<Option<Arc<AtomicBool>>>>,
     /// The discovery engine and its shared TTL cache.
     discovery: DiscoveryEngine,
+    /// The snapshot behind the one-step undo toast, if any.
+    undo: Arc<Mutex<Option<UndoEntry>>>,
 }
 
 impl WorkspaceState {
@@ -228,6 +241,7 @@ impl WorkspaceState {
             script_cancel: Arc::new(Mutex::new(None)),
             benchmark_cancel: Arc::new(Mutex::new(None)),
             discovery: DiscoveryEngine::new(DEFAULT_TTL_SECS),
+            undo: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -242,6 +256,7 @@ impl WorkspaceState {
             script_cancel: Arc::new(Mutex::new(None)),
             benchmark_cancel: Arc::new(Mutex::new(None)),
             discovery: DiscoveryEngine::new(DEFAULT_TTL_SECS),
+            undo: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -270,6 +285,31 @@ impl WorkspaceState {
                 message,
             ));
         }
+    }
+
+    /// Remember a workspace so the undo toast can put it back.
+    fn snapshot_workspace(&self, manager: &WorkspaceManager, id: &WorkspaceId) {
+        if let Some(workspace) = manager.get(id) {
+            let active = manager.active_id() == Some(id);
+            *self.undo.lock().unwrap() = Some(UndoEntry::Workspace {
+                workspace: workspace.clone(),
+                active,
+            });
+        }
+    }
+
+    /// Remember the discovery cache so the undo toast can put it back.
+    fn snapshot_discovery(&self) {
+        let entries = self
+            .discovery
+            .cache()
+            .lock()
+            .unwrap()
+            .all()
+            .into_iter()
+            .cloned()
+            .collect();
+        *self.undo.lock().unwrap() = Some(UndoEntry::Discovery { entries });
     }
 }
 
@@ -302,6 +342,7 @@ pub struct InstrumentView {
     pub address: String,
     pub transport: Transport,
     pub port: Option<u16>,
+    pub timeout_secs: u64,
     pub state: InstrumentState,
     pub idn: Option<String>,
     pub instrument_type: String,
@@ -339,6 +380,7 @@ impl From<&Instrument> for InstrumentView {
             address: instrument.device.display_address(),
             transport: instrument.config.transport,
             port: instrument.config.port,
+            timeout_secs: instrument.config.timeout_secs,
             state: instrument.state,
             idn: instrument.idn.clone(),
             instrument_type,
@@ -613,6 +655,7 @@ pub async fn discovery_cache(
 #[tauri::command]
 pub async fn discovery_invalidate(state: State<'_, WorkspaceState>) -> CommandResult<()> {
     let state = state.inner().clone();
+    state.snapshot_discovery();
     let cache = state.discovery.cache();
     cache.lock().unwrap().clear();
     Ok(())
@@ -720,6 +763,7 @@ pub async fn workspace_delete(state: State<'_, WorkspaceState>, id: String) -> C
             .get(&workspace_id)
             .map(|workspace| workspace.instrument_ids())
             .unwrap_or_default();
+        state.snapshot_workspace(&manager, &workspace_id);
         if !manager.delete(&workspace_id) {
             return Err(no_workspace());
         }
@@ -821,6 +865,8 @@ pub async fn workspace_remove_instrument(
     }
     {
         let mut manager = state.manager.lock().unwrap();
+        let workspace_id = manager.active_id().cloned().ok_or_else(no_workspace)?;
+        state.snapshot_workspace(&manager, &workspace_id);
         let workspace = manager.active_mut().ok_or_else(no_workspace)?;
         if !workspace.remove_instrument(&id) {
             return Err(no_instrument(&id));
@@ -828,6 +874,119 @@ pub async fn workspace_remove_instrument(
     }
     save_active_workspace(&state)?;
     Ok(())
+}
+
+/// A post-add edit to an instrument's configuration.
+#[derive(Debug, Deserialize)]
+pub struct UpdateInstrumentRequest {
+    pub instrument_id: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub transport: Option<Transport>,
+    #[serde(default)]
+    pub port: Option<u16>,
+    #[serde(default)]
+    pub clear_port: bool,
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
+}
+
+/// Edit an instrument that is already in the active workspace.
+///
+/// A present label is always applied: an empty string clears it.
+#[tauri::command]
+pub async fn workspace_update_instrument(
+    state: State<'_, WorkspaceState>,
+    request: UpdateInstrumentRequest,
+) -> CommandResult<InstrumentView> {
+    let state = state.inner().clone();
+    let id = InstrumentId(request.instrument_id);
+    let update = InstrumentUpdate {
+        label: request.label.map(|label| {
+            if label.trim().is_empty() {
+                None
+            } else {
+                Some(label)
+            }
+        }),
+        transport: request.transport,
+        port: request.port,
+        clear_port: request.clear_port,
+        timeout_secs: request.timeout_secs,
+    };
+    let (view, new_id) = {
+        let mut manager = state.manager.lock().unwrap();
+        let workspace = manager.active_mut().ok_or_else(no_workspace)?;
+        let new_id = workspace
+            .update_instrument(&id, &update)
+            .ok_or_else(|| no_instrument(&id))?;
+        let instrument = workspace
+            .instrument(&new_id)
+            .ok_or_else(|| no_instrument(&new_id))?;
+        (InstrumentView::from(instrument), new_id)
+    };
+    // A transport change re-keys the instrument; keep its live connection
+    // attached to the new id (the manager lock is released first).
+    if new_id != id {
+        let target = {
+            let manager = state.manager.lock().unwrap();
+            manager
+                .active()
+                .and_then(|workspace| workspace.instrument(&new_id))
+                .map(target_for)
+        };
+        let mut sessions = state.sessions.lock().unwrap();
+        if let Some(mut connection) = sessions.remove(&id) {
+            connection.instrument_id = new_id.clone();
+            if let Some(target) = target {
+                connection.target = target;
+            }
+            sessions.insert(new_id, connection);
+        }
+    }
+    save_active_workspace(&state)?;
+    Ok(view)
+}
+
+/// Undo the last destructive action: instrument removal, workspace deletion or
+/// clearing the discovery cache.
+#[tauri::command]
+pub async fn workspace_undo(state: State<'_, WorkspaceState>) -> CommandResult<bool> {
+    let state = state.inner().clone();
+    let Some(entry) = state.undo.lock().unwrap().take() else {
+        return Ok(false);
+    };
+    match entry {
+        UndoEntry::Workspace { workspace, active } => {
+            let id = workspace.id.clone();
+            // A restored instrument has no live session; never show it as
+            // connected. Read the session ids before taking the manager lock
+            // to keep the lock order (manager, then sessions) intact.
+            let live: Vec<InstrumentId> = state.sessions.lock().unwrap().keys().cloned().collect();
+            let mut manager = state.manager.lock().unwrap();
+            manager.restore(workspace, active);
+            if let Some(restored) = manager.get_mut(&id) {
+                for instrument in &mut restored.instruments {
+                    if !live.contains(&instrument.id) {
+                        instrument.state = InstrumentState::Disconnected;
+                        instrument.last_error = None;
+                    }
+                }
+            }
+            manager.save(&id).map_err(|e| {
+                CommandError::new("io", format!("could not save the workspace: {e}"))
+            })?;
+        }
+        UndoEntry::Discovery { entries } => {
+            let cache = state.discovery.cache();
+            let mut guard = cache.lock().unwrap();
+            for entry in entries {
+                guard.insert(entry);
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// List all instruments in the active workspace with their connection status.

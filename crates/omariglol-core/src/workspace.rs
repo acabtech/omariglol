@@ -476,6 +476,24 @@ impl WorkspaceManager {
         }
     }
 
+    /// Put a workspace back after an undo, replacing any copy with the same id.
+    ///
+    /// `make_active` restores the active selection too, so undoing a delete
+    /// returns the bench to exactly what it was.
+    pub fn restore(&mut self, workspace: Workspace, make_active: bool) -> WorkspaceId {
+        let id = workspace.id.clone();
+        if let Some(existing) = self.get_mut(&id) {
+            *existing = workspace;
+        } else {
+            self.workspaces.push(workspace);
+        }
+        if make_active {
+            self.active = Some(id.clone());
+            self.persist_active();
+        }
+        id
+    }
+
     /// Delete a workspace and clear it as active if it was.
     pub fn delete(&mut self, id: &WorkspaceId) -> bool {
         let before = self.workspaces.len();
@@ -833,5 +851,19 @@ mod tests {
         };
         assert_eq!(workspace.update_instrument(&raw, &update), None);
         assert!(workspace.instrument(&raw).is_some());
+    }
+
+    #[test]
+    fn test_manager_restore_after_delete() {
+        let mut manager = WorkspaceManager::new();
+        let id = manager.create("Undoable");
+        let snapshot = manager.get(&id).unwrap().clone();
+        assert!(manager.delete(&id));
+        assert!(manager.get(&id).is_none());
+
+        manager.restore(snapshot, true);
+        assert!(manager.get(&id).is_some());
+        assert_eq!(manager.active_id(), Some(&id));
+        assert_eq!(manager.get(&id).unwrap().name, "Undoable");
     }
 }

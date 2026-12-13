@@ -67,6 +67,16 @@ interface WorkspaceContextValue {
   addInstrument: (args: api.AddInstrumentArgs) => Promise<InstrumentView | null>;
   /** Remove an instrument from the active workspace. */
   removeInstrument: (id: string) => Promise<void>;
+  /** Edit an instrument already in the active workspace. */
+  updateInstrument: (
+    args: api.UpdateInstrumentArgs,
+  ) => Promise<InstrumentView | null>;
+  /** The last destructive action that can be undone, or `null`. */
+  undoable: string | null;
+  /** Undo the last destructive action. */
+  undo: () => Promise<void>;
+  /** Dismiss the undo offer. */
+  dismissUndo: () => void;
   /** Connect an instrument. */
   connectInstrument: (id: string) => Promise<void>;
   /** Disconnect an instrument. */
@@ -101,6 +111,22 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [network, setNetwork] = useState<NetworkConfig | null>(null);
   const [scanning, setScanning] = useState(false);
   const [timeline, setTimeline] = useState<TimelineEvent[]>([]);
+  const [undoable, setUndoable] = useState<string | null>(null);
+  const undoTimer = useRef<number | null>(null);
+
+  // Offer a one-step undo for a destructive action. A new action replaces the
+  // offer and restarts the timer; the snapshot lives on the Rust side.
+  const offerUndo = useCallback((message: string) => {
+    setUndoable(message);
+    if (undoTimer.current != null) window.clearTimeout(undoTimer.current);
+    undoTimer.current = window.setTimeout(() => setUndoable(null), 10_000);
+  }, []);
+
+  const dismissUndo = useCallback(() => {
+    if (undoTimer.current != null) window.clearTimeout(undoTimer.current);
+    undoTimer.current = null;
+    setUndoable(null);
+  }, []);
 
   // Keep the latest selection without re-creating callbacks.
   const selectedRef = useRef<string | null>(null);
@@ -220,14 +246,16 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   const deleteWorkspace = useCallback(
     async (id: string) => {
+      const name = workspaces.find((entry) => entry.id === id)?.name ?? id;
       try {
         await api.workspaceDelete(id);
         await refresh();
+        offerUndo(`Deleted workspace “${name}”`);
       } catch (err) {
         setError(toCommandError(err));
       }
     },
-    [refresh],
+    [refresh, workspaces, offerUndo],
   );
 
   const addInstrument = useCallback(
@@ -247,15 +275,47 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   const removeInstrument = useCallback(
     async (id: string) => {
+      const label =
+        workspace?.instruments.find((instrument) => instrument.id === id)?.label ??
+        id;
       try {
         await api.workspaceRemoveInstrument(id);
         await refresh();
+        offerUndo(`Removed “${label}”`);
       } catch (err) {
         setError(toCommandError(err));
       }
     },
+    [refresh, workspace, offerUndo],
+  );
+
+  const updateInstrument = useCallback(
+    async (args: api.UpdateInstrumentArgs) => {
+      try {
+        const instrument = await api.workspaceUpdateInstrument(args);
+        await refresh();
+        setSelectedId(instrument.id);
+        return instrument;
+      } catch (err) {
+        setError(toCommandError(err));
+        return null;
+      }
+    },
     [refresh],
   );
+
+  const undo = useCallback(async () => {
+    try {
+      const restored = await api.workspaceUndo();
+      if (restored) {
+        await refresh();
+        await refreshCache();
+      }
+    } catch (err) {
+      setError(toCommandError(err));
+    }
+    dismissUndo();
+  }, [refresh, refreshCache, dismissUndo]);
 
   const connectInstrument = useCallback(
     async (id: string) => {
@@ -305,10 +365,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     try {
       await api.discoveryInvalidate();
       await refreshCache();
+      offerUndo("Cleared the discovery cache");
     } catch (err) {
       setError(toCommandError(err));
     }
-  }, [refreshCache]);
+  }, [refreshCache, offerUndo]);
 
   const removeCached = useCallback(
     async (address: string) => {
@@ -348,6 +409,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       deleteWorkspace,
       addInstrument,
       removeInstrument,
+      updateInstrument,
+      undoable,
+      undo,
+      dismissUndo,
       connectInstrument,
       disconnectInstrument,
       cached,
@@ -375,6 +440,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       deleteWorkspace,
       addInstrument,
       removeInstrument,
+      updateInstrument,
+      undoable,
+      undo,
+      dismissUndo,
       connectInstrument,
       disconnectInstrument,
       cached,

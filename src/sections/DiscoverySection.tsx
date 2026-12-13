@@ -25,6 +25,7 @@ export default function DiscoverySection() {
     invalidateCache,
     removeCached,
     addInstrument,
+    instruments,
     error,
     clearError,
   } = useWorkspace();
@@ -250,6 +251,9 @@ export default function DiscoverySection() {
                     transport === "vxi11"
                       ? entry.device.vxi11_port
                       : entry.device.raw_port;
+                  const inWorkspace = instruments.some(
+                    (instrument) => instrument.address === address,
+                  );
                   return (
                     <tr key={address}>
                       <td className="mono">{address}</td>
@@ -261,17 +265,21 @@ export default function DiscoverySection() {
                       </td>
                       <td>
                         <span className="row-actions">
-                          <Button
-                            onClick={() =>
-                              addCached(
-                                address,
-                                transport,
-                                transport === "usb" ? undefined : port,
-                              )
-                            }
-                          >
-                            Add
-                          </Button>
+                          {inWorkspace ? (
+                            <Badge tone="ok">in workspace</Badge>
+                          ) : (
+                            <Button
+                              onClick={() =>
+                                addCached(
+                                  address,
+                                  transport,
+                                  transport === "usb" ? undefined : port,
+                                )
+                              }
+                            >
+                              Add
+                            </Button>
+                          )}
                           <Button
                             variant="ghost"
                             onClick={() => void removeCached(address)}

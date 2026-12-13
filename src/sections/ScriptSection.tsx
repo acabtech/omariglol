@@ -21,16 +21,13 @@ import { useWorkspace } from "@/state/workspace";
 
 const DEFAULT_SOURCE = `from omariglol import Workspace
 
-# Open a saved workspace and address its instruments by name.
-ws = Workspace.open("my-workspace")
-scope = ws.instruments["Rigol DS1054Z"]
+# This always runs. Switch to Workspace.open("<name>") to use a saved bench.
+ws = Workspace.create("scratch")
+print(ws)
 
-print(scope.query("*IDN?"))
-
-with ws.run("demo") as run:
-    scope.write(":RUN")
-    run.wait(scope, "*OPC?")
-    run.record(frequency=float(scope.query(":MEAS:FREQ?")))
+# Once instruments are in the workspace, address them by name:
+# scope = ws.instruments["Rigol DS1054Z"]
+# print(scope.query("*IDN?"))
 `;
 
 const CHART_TYPES: ChartType[] = ["line", "scatter", "gauge"];

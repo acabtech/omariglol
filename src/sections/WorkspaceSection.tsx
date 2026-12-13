@@ -142,7 +142,21 @@ export default function WorkspaceSection() {
       <div className="subgroup">
         <h3 className="subgroup__title">Instruments</h3>
         {instruments.length === 0 ? (
-          <EmptyState title="No instruments yet">
+          <EmptyState
+            title="No instruments yet"
+            action={
+              <Button
+                variant="primary"
+                onClick={() =>
+                  document
+                    .getElementById("discovery")
+                    ?.scrollIntoView({ block: "start" })
+                }
+              >
+                Open Discovery
+              </Button>
+            }
+          >
             Add one from the Discovery panel, or connect directly there.
           </EmptyState>
         ) : (

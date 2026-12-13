@@ -117,8 +117,11 @@ export default function BenchmarkSection({ onGoToTopology }: PanelProps) {
   }, [command, iterations, selected, refreshTimeline]);
 
   const cancel = useCallback(() => {
+    // Stop drawing late samples, then ask the backend to stop too. The report
+    // that comes back is the partial run, so the numbers stay honest.
     cancelledRef.current = true;
     setCancelled(true);
+    void api.cancelBenchmark();
   }, []);
 
   // Esc cancels a running benchmark (§3.8).

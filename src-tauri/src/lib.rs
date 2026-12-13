@@ -80,6 +80,7 @@ pub fn run() {
             commands::scpi_write,
             commands::capture_screenshot,
             commands::run_benchmark,
+            commands::cancel_benchmark,
             commands::run_script,
             commands::cancel_script,
         ])

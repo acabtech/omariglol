@@ -212,6 +212,8 @@ pub struct WorkspaceState {
     engine: Arc<Mutex<Option<ScriptEngine>>>,
     /// The cancellation handle of the running script, if any.
     script_cancel: Arc<Mutex<Option<Arc<AtomicBool>>>>,
+    /// The cancellation flag of the running benchmark, if any.
+    benchmark_cancel: Arc<Mutex<Option<Arc<AtomicBool>>>>,
     /// The discovery engine and its shared TTL cache.
     discovery: DiscoveryEngine,
 }
@@ -224,6 +226,7 @@ impl WorkspaceState {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             engine: Arc::new(Mutex::new(None)),
             script_cancel: Arc::new(Mutex::new(None)),
+            benchmark_cancel: Arc::new(Mutex::new(None)),
             discovery: DiscoveryEngine::new(DEFAULT_TTL_SECS),
         }
     }
@@ -237,6 +240,7 @@ impl WorkspaceState {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             engine: Arc::new(Mutex::new(None)),
             script_cancel: Arc::new(Mutex::new(None)),
+            benchmark_cancel: Arc::new(Mutex::new(None)),
             discovery: DiscoveryEngine::new(DEFAULT_TTL_SECS),
         }
     }
@@ -1663,12 +1667,16 @@ pub async fn run_benchmark(
         Some(id) => InstrumentId(id),
         None => first_connected(&state)?,
     };
-    tauri::async_runtime::spawn_blocking(move || {
+    let cancel = Arc::new(AtomicBool::new(false));
+    *state.benchmark_cancel.lock().unwrap() = Some(cancel.clone());
+    let state_for_clear = state.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
         let mut sessions = state.sessions.lock().unwrap();
         let connection = sessions.get_mut(&id).ok_or_else(no_session)?;
         let options = BenchmarkOptions {
             command: request.command,
             iterations: request.iterations,
+            cancel: Some(cancel),
             ..Default::default()
         };
         let report = benchmark::run(
@@ -1687,7 +1695,18 @@ pub async fn run_benchmark(
         Ok(report)
     })
     .await
-    .map_err(join_error)?
+    .map_err(join_error)?;
+    *state_for_clear.benchmark_cancel.lock().unwrap() = None;
+    result
+}
+
+/// Ask the running benchmark to stop between round trips.
+#[tauri::command]
+pub async fn cancel_benchmark(state: State<'_, WorkspaceState>) -> CommandResult<()> {
+    if let Some(flag) = state.benchmark_cancel.lock().unwrap().clone() {
+        flag.store(true, Ordering::Relaxed);
+    }
+    Ok(())
 }
 
 /// Arguments for [`run_script`].

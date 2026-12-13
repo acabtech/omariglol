@@ -362,6 +362,11 @@ export function runBenchmark(
   });
 }
 
+/** Ask a running benchmark to stop between round trips. */
+export function cancelBenchmark(): Promise<void> {
+  return invoke<void>("cancel_benchmark");
+}
+
 /** Execute a Python measurement script. Progress via `script:event`. */
 export function runScript(source: string, path?: string): Promise<void> {
   return invoke<void>("run_script", {

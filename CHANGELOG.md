@@ -19,6 +19,9 @@ semantic versioning.
   and `connect=False` on `add_instrument` to register without connecting.
 - **Per-row Add in the Omarchy panel**: Detect is now read-only and nothing
   enters the workspace without a tap.
+- **Per-instrument Measure** in the Omarchy panel, backed by
+  `riglol measure --instrument <id, label or address>`; the session lasts for
+  that command, so the panel never claims a persistent connection.
 - **`riglol workspace edit`**, and confirmation for `workspace remove`/`delete`
   (a y/N prompt on a terminal, `--yes` in scripts).
 

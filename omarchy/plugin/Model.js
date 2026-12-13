@@ -24,6 +24,19 @@ function measureCommand(binary, workspace, command) {
   return args;
 }
 
+/** The argv for `riglol measure --json` of one workspace instrument. */
+function instrumentMeasureCommand(binary, workspace, instrumentId) {
+  var args = [
+    binary || "riglol",
+    "measure",
+    "--json",
+    "--instrument",
+    String(instrumentId),
+  ];
+  if (workspace) args.push("--workspace", String(workspace));
+  return args;
+}
+
 /** The argv for `riglol workspace remove <instrument>`. */
 function removeCommand(binary, workspace, instrumentId) {
   var args = [binary || "riglol", "workspace", "remove", String(instrumentId)];
@@ -315,6 +328,28 @@ function resultValue(result) {
   if (result.value === undefined || result.value === null || result.value === "")
     return "-";
   return String(result.value);
+}
+
+/** Merge a per-instrument measure report into an existing report. */
+function mergeReport(report, fresh) {
+  if (!report || !fresh || !Array.isArray(fresh.results)) return report;
+  var results = Array.isArray(report.results) ? report.results.slice() : [];
+  for (var i = 0; i < fresh.results.length; i++) {
+    var item = fresh.results[i];
+    var replaced = false;
+    for (var j = 0; j < results.length; j++) {
+      if (results[j].instrument_id === item.instrument_id) {
+        results[j] = item;
+        replaced = true;
+        break;
+      }
+    }
+    if (!replaced) results.push(item);
+  }
+  var merged = {};
+  for (var key in report) merged[key] = report[key];
+  merged.results = results;
+  return merged;
 }
 
 /** A one-line summary of an autoscale report. */

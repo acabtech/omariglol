@@ -194,6 +194,10 @@ pub struct MeasureArgs {
     #[arg(long, value_name = "COMMAND")]
     pub command: Option<String>,
 
+    /// Measure only this instrument (id, label or address).
+    #[arg(long, value_name = "INSTRUMENT")]
+    pub instrument: Option<String>,
+
     /// Emit JSON instead of a table.
     #[arg(long)]
     pub json: bool,
@@ -1792,6 +1796,23 @@ fn cmd_workspace(args: WorkspaceArgs) -> anyhow::Result<()> {
 /// The fan-out lives in `omariglol-core` so the CLI, the desktop app and the
 /// Omarchy shell plugin share one implementation. See
 /// `plans/omarchy-integration.md` §3.
+/// Narrow a workspace to one instrument, selected by id, label or address.
+fn select_instruments(workspace: &Workspace, selector: &str) -> anyhow::Result<Workspace> {
+    let mut filtered = workspace.clone();
+    filtered.instruments.retain(|instrument| {
+        instrument.id.as_str() == selector
+            || instrument.label() == selector
+            || instrument.device.display_address() == selector
+    });
+    if filtered.instruments.is_empty() {
+        anyhow::bail!(
+            "no instrument '{selector}' in workspace '{}'",
+            workspace.name
+        );
+    }
+    Ok(filtered)
+}
+
 fn cmd_measure(args: MeasureArgs) -> anyhow::Result<()> {
     let dir = workspace_dir();
     let mut manager = WorkspaceManager::with_dir(&dir);
@@ -1814,6 +1835,16 @@ fn cmd_measure(args: MeasureArgs) -> anyhow::Result<()> {
     if workspace.instruments.is_empty() {
         anyhow::bail!("workspace '{}' has no instruments", workspace.name);
     }
+
+    // Narrowing clones the workspace; the manager's copy is only read.
+    let narrowed;
+    let workspace = match &args.instrument {
+        Some(selector) => {
+            narrowed = select_instruments(workspace, selector)?;
+            &narrowed
+        }
+        None => workspace,
+    };
 
     vlog!(
         1,
@@ -1952,8 +1983,22 @@ fn print_autoscale_table(report: &autoscale::AutoscaleReport) {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_query, select_transport};
-    use omariglol_core::device::Transport;
+    use super::{is_query, select_instruments, select_transport};
+    use omariglol_core::device::{Device, Transport};
+    use omariglol_core::workspace::Workspace;
+
+    #[test]
+    fn test_select_instruments_narrows_by_address_and_rejects_unknown() {
+        let mut workspace = Workspace::new("Bench");
+        workspace.add_instrument(Device::manual("192.168.1.50".parse().unwrap()));
+        workspace.add_instrument(Device::manual("192.168.1.51".parse().unwrap()));
+
+        let one = select_instruments(&workspace, "192.168.1.51").unwrap();
+        assert_eq!(one.instruments.len(), 1);
+        assert_eq!(one.instruments[0].device.display_address(), "192.168.1.51");
+
+        assert!(select_instruments(&workspace, "192.168.1.99").is_err());
+    }
 
     #[test]
     fn test_usb_prefix_selects_usb_transport() {

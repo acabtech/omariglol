@@ -61,6 +61,9 @@ Panel {
   property string removeStatus: ""
   property string pendingRemoveId: ""
 
+  property string measuringId: ""
+  property string measuringInstrumentId: ""
+
   property var addingInstrument: null
   property string addingAddress: ""
   property string addStatus: ""
@@ -78,7 +81,8 @@ Panel {
   readonly property bool busy: root.measuring || root.runningScript
   readonly property bool removing: root.removingId !== ""
   readonly property bool adding: root.addingAddress !== ""
-  readonly property bool anyBusy: root.busy || root.autoscaling || root.detecting || root.pickingScript || root.removing || root.adding || root.applyingEdit
+  readonly property bool measuringOne: root.measuringId !== ""
+  readonly property bool anyBusy: root.busy || root.autoscaling || root.detecting || root.pickingScript || root.removing || root.adding || root.applyingEdit || root.measuringOne
 
   // Honest, text-labelled status. The colour is only reinforcement; the word
   // is always shown alongside the dot (DESIGN.md §2: never colour-only).
@@ -267,6 +271,17 @@ Panel {
     addProc.running = true
   }
 
+  // Measure a single workspace instrument. The connection lives for this
+  // command only, so no persistent "connected" state is claimed.
+  function measureInstrument(instrumentId) {
+    if (root.anyBusy) return
+    var id = String(instrumentId || "")
+    if (!id) return
+    root.measuringId = id
+    root.measuringInstrumentId = id
+    measureOneProc.running = true
+  }
+
   function chooseScript() {
     if (root.anyBusy) return
     root.pickingScript = true
@@ -325,6 +340,31 @@ Panel {
       if (code !== 0 && root.measuring) {
         root.measuring = false
         if (!root.lastError) root.lastError = root.binary + " exited " + code
+      }
+    }
+  }
+
+  Process {
+    id: measureOneProc
+    command: Model.instrumentMeasureCommand(root.binary, root.workspace, root.measuringInstrumentId)
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        root.measuringId = ""
+        var merged = Model.mergeReport(root.report, Model.parseReport(text))
+        if (merged !== root.report) root.report = merged
+      }
+    }
+    stderr: StdioCollector {
+      id: measureOneStderr
+      waitForEnd: true
+    }
+    onExited: function(code) {
+      root.measuringId = ""
+      root.measuringInstrumentId = ""
+      if (code !== 0) {
+        root.lastError = Model.firstLine(measureOneStderr.text)
+          || (root.binary + " measure exited " + code)
       }
     }
   }
@@ -788,7 +828,7 @@ Panel {
                 Item {
                   id: rowStatus
                   anchors.right: parent.right
-                  anchors.rightMargin: Style.space(40)
+                  anchors.rightMargin: Style.space(72)
                   anchors.verticalCenter: parent.verticalCenter
                   width: statusValue.width + statusWordText.width + statusDot.width + Style.space(18)
                   height: Style.space(22)
@@ -831,6 +871,32 @@ Panel {
                     border.width: Style.spacing.hairline
                     border.color: root.statusFill(modelData)
                   }
+                }
+
+                // Measure just this instrument. The session lasts for this
+                // command only, so this is an action, not a connection toggle.
+                Text {
+                  id: measureGlyph
+                  anchors.right: parent.right
+                  anchors.rightMargin: Style.space(40)
+                  anchors.verticalCenter: parent.verticalCenter
+                  text: root.measuringId === String(modelData.instrument_id)
+                    ? "\u2026"
+                    : "\u25B7"
+                  color: measureMouse.containsMouse && !root.anyBusy
+                    ? Commons.Color.accent
+                    : Qt.darker(root.contentForeground, 1.7)
+                  font.family: root.contentFontFamily
+                  font.pixelSize: Style.font.body
+                }
+
+                MouseArea {
+                  id: measureMouse
+                  anchors.fill: measureGlyph
+                  hoverEnabled: true
+                  cursorShape: root.anyBusy ? Qt.ArrowCursor : Qt.PointingHandCursor
+                  enabled: !root.anyBusy
+                  onClicked: root.measureInstrument(modelData.instrument_id)
                 }
 
                 // Remove this instrument from the workspace. The first tap

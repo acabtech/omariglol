@@ -43,6 +43,7 @@ pub fn run() {
             commands::discovery_scan,
             commands::discovery_cache,
             commands::discovery_invalidate,
+            commands::discovery_remove,
             commands::network_config,
             // Workspace management.
             commands::workspace_create,

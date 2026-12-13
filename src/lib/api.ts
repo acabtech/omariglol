@@ -91,6 +91,11 @@ export function discoveryInvalidate(): Promise<void> {
   return invoke<void>("discovery_invalidate");
 }
 
+/** Forget one cached discovery result by its cache key (address or USB selector). */
+export function discoveryRemove(address: string): Promise<boolean> {
+  return invoke<boolean>("discovery_remove", { address });
+}
+
 /** Detect the current network configuration. */
 export function networkConfig(): Promise<NetworkConfig> {
   return invoke<NetworkConfig>("network_config");

@@ -614,6 +614,20 @@ pub async fn discovery_invalidate(state: State<'_, WorkspaceState>) -> CommandRe
     Ok(())
 }
 
+/// Forget one cached discovery result, by cache key.
+///
+/// The key is the value shown in the Discovery table: an IP address, or the
+/// `usb:...` selector. Returns whether an entry was removed.
+#[tauri::command]
+pub async fn discovery_remove(
+    state: State<'_, WorkspaceState>,
+    address: String,
+) -> CommandResult<bool> {
+    let state = state.inner().clone();
+    let cache = state.discovery.cache();
+    Ok(cache.lock().unwrap().remove(&address))
+}
+
 /// Detect the current network configuration.
 #[tauri::command]
 pub async fn network_config() -> CommandResult<NetworkConfig> {
@@ -744,6 +758,18 @@ pub struct AddInstrumentRequest {
     pub timeout_secs: u64,
 }
 
+/// Persist the active workspace after a structural change.
+///
+/// Mutations used to live only in memory until the user pressed Save in the
+/// Workspace panel; an add or remove that is not written back comes back after
+/// a restart. Connection state is deliberately not persisted by this helper.
+fn save_active_workspace(state: &WorkspaceState) -> CommandResult<()> {
+    let manager = state.manager.lock().unwrap();
+    manager
+        .save_active()
+        .map_err(|e| CommandError::new("io", format!("could not save the workspace: {e}")))
+}
+
 /// Add a discovered or manual instrument to the active workspace.
 #[tauri::command]
 pub async fn workspace_add_instrument(
@@ -759,18 +785,22 @@ pub async fn workspace_add_instrument(
     }
 
     state.ensure_workspace();
-    let mut manager = state.manager.lock().unwrap();
-    let workspace = manager.active_mut().ok_or_else(no_workspace)?;
-    let id = workspace.add_instrument(device);
-    if let Some(instrument) = workspace.instrument_mut(&id) {
-        instrument.config.transport = request.transport;
-        instrument.config.port = request.port;
-        instrument.config.timeout_secs = request.timeout_secs;
-    }
-    let instrument = workspace
-        .instrument(&id)
-        .ok_or_else(|| no_instrument(&id))?;
-    Ok(InstrumentView::from(instrument))
+    let view = {
+        let mut manager = state.manager.lock().unwrap();
+        let workspace = manager.active_mut().ok_or_else(no_workspace)?;
+        let id = workspace.add_instrument_configured(
+            device,
+            request.transport,
+            request.port,
+            request.timeout_secs,
+        );
+        let instrument = workspace
+            .instrument(&id)
+            .ok_or_else(|| no_instrument(&id))?;
+        InstrumentView::from(instrument)
+    };
+    save_active_workspace(&state)?;
+    Ok(view)
 }
 
 /// Remove an instrument from the active workspace.
@@ -785,11 +815,14 @@ pub async fn workspace_remove_instrument(
     if let Some(mut connection) = state.sessions.lock().unwrap().remove(&id) {
         connection.close();
     }
-    let mut manager = state.manager.lock().unwrap();
-    let workspace = manager.active_mut().ok_or_else(no_workspace)?;
-    if !workspace.remove_instrument(&id) {
-        return Err(no_instrument(&id));
+    {
+        let mut manager = state.manager.lock().unwrap();
+        let workspace = manager.active_mut().ok_or_else(no_workspace)?;
+        if !workspace.remove_instrument(&id) {
+            return Err(no_instrument(&id));
+        }
     }
+    save_active_workspace(&state)?;
     Ok(())
 }
 
@@ -1330,19 +1363,23 @@ pub async fn trigger_add(
     action: String,
 ) -> CommandResult<Trigger> {
     let state = state.inner().clone();
-    let mut manager = state.manager.lock().unwrap();
-    let workspace = manager.active_mut().ok_or_else(no_workspace)?;
-    let id = format!("trg-{}", now_millis());
-    let trigger = Trigger::new(
-        id,
-        InstrumentId(source),
-        InstrumentId(target),
-        condition,
-        action,
-    );
-    workspace
-        .add_trigger(trigger.clone())
-        .map_err(|e| CommandError::new("trigger", e.to_string()))?;
+    let trigger = {
+        let mut manager = state.manager.lock().unwrap();
+        let workspace = manager.active_mut().ok_or_else(no_workspace)?;
+        let id = format!("trg-{}", now_millis());
+        let trigger = Trigger::new(
+            id,
+            InstrumentId(source),
+            InstrumentId(target),
+            condition,
+            action,
+        );
+        workspace
+            .add_trigger(trigger.clone())
+            .map_err(|e| CommandError::new("trigger", e.to_string()))?;
+        trigger
+    };
+    save_active_workspace(&state)?;
     Ok(trigger)
 }
 

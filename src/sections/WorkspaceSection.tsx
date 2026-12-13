@@ -10,7 +10,7 @@ import { useCallback, useState } from "react";
 
 import { Field, Select, TextInput } from "@/components/Field";
 import { Section } from "@/components/Section";
-import { Alert, Badge, Button, EmptyState } from "@/components/ui";
+import { Alert, Badge, Button, ConfirmButton, EmptyState } from "@/components/ui";
 import { statusFor, stateLabel } from "@/components/TopologyView";
 import { StatusDot } from "@/components/ui";
 import { translateError } from "@/lib/errors";
@@ -127,13 +127,13 @@ export default function WorkspaceSection() {
         >
           Create
         </Button>
-        <Button
-          variant="danger"
+        <ConfirmButton
+          confirmLabel="Confirm delete"
           disabled={!workspace}
-          onClick={() => workspace && void deleteWorkspace(workspace.id)}
+          onConfirm={() => workspace && void deleteWorkspace(workspace.id)}
         >
           Delete workspace
-        </Button>
+        </ConfirmButton>
         {workspace && (
           <span className="action-row__hint">
             {workspace.instruments.length} instruments ·{" "}
@@ -219,15 +219,18 @@ export default function WorkspaceSection() {
                               Connect
                             </Button>
                           )}
-                          <Button
-                            variant="ghost"
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              void removeInstrument(instrument.id);
-                            }}
+                          <span
+                            onClick={(event) => event.stopPropagation()}
+                            onKeyDown={(event) => event.stopPropagation()}
                           >
-                            Remove
-                          </Button>
+                            <ConfirmButton
+                              variant="ghost"
+                              confirmLabel="Confirm"
+                              onConfirm={() => void removeInstrument(instrument.id)}
+                            >
+                              Remove
+                            </ConfirmButton>
+                          </span>
                         </span>
                       </td>
                     </tr>

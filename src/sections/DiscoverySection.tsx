@@ -11,7 +11,7 @@ import { useCallback, useState } from "react";
 
 import { Checkbox, Field, NumberInput, Select, TextInput } from "@/components/Field";
 import { Section } from "@/components/Section";
-import { Alert, Badge, Button, EmptyState } from "@/components/ui";
+import { Alert, Badge, Button, ConfirmButton, EmptyState } from "@/components/ui";
 import { translateError } from "@/lib/errors";
 import { formatUsbSelector } from "@/lib/format";
 import type { Transport } from "@/lib/types";
@@ -24,6 +24,7 @@ export default function DiscoverySection() {
     scanning,
     scan,
     invalidateCache,
+    removeCached,
     addInstrument,
     error,
     clearError,
@@ -214,9 +215,13 @@ export default function DiscoverySection() {
       <div className="subgroup">
         <div className="subgroup__head">
           <h3 className="subgroup__title">Cached instruments</h3>
-          <Button onClick={() => void invalidateCache()} disabled={cached.length === 0}>
+          <ConfirmButton
+            confirmLabel="Confirm clear"
+            onConfirm={() => void invalidateCache()}
+            disabled={cached.length === 0}
+          >
             Clear cache
-          </Button>
+          </ConfirmButton>
         </div>
         {cached.length === 0 ? (
           <EmptyState title="No cached instruments">
@@ -260,17 +265,25 @@ export default function DiscoverySection() {
                         <Badge>{entry.device.method}</Badge>
                       </td>
                       <td>
-                        <Button
-                          onClick={() =>
-                            addCached(
-                              address,
-                              transport,
-                              transport === "usb" ? undefined : port,
-                            )
-                          }
-                        >
-                          Add
-                        </Button>
+                        <span className="row-actions">
+                          <Button
+                            onClick={() =>
+                              addCached(
+                                address,
+                                transport,
+                                transport === "usb" ? undefined : port,
+                              )
+                            }
+                          >
+                            Add
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            onClick={() => void removeCached(address)}
+                          >
+                            Remove
+                          </Button>
+                        </span>
                       </td>
                     </tr>
                   );

@@ -6,7 +6,7 @@
  * in `styles.css`.
  */
 
-import type { ButtonHTMLAttributes, ReactNode } from "react";
+import { useEffect, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
 
 import { cx } from "@/lib/cx";
 
@@ -58,6 +58,56 @@ export function Button({
       {busy && <Spinner />}
       <span className="button__label">{children}</span>
     </button>
+  );
+}
+
+export interface ConfirmButtonProps extends Omit<ButtonProps, "onClick" | "children"> {
+  children: ReactNode;
+  /** Label shown on the second, confirming click. */
+  confirmLabel?: string;
+  /** Called only after the second click. */
+  onConfirm: () => void;
+}
+
+/**
+ * A destructive action that needs a deliberate second click.
+ *
+ * The first click arms it (and changes the label); the second performs it. It
+ * disarms itself after a few seconds, so a stray click cannot sit armed
+ * forever. This replaces a modal for small, reversible-by-rescan actions and
+ * keeps the confirmation inline with the thing it affects.
+ */
+export function ConfirmButton({
+  children,
+  confirmLabel = "Confirm",
+  onConfirm,
+  variant = "danger",
+  ...rest
+}: ConfirmButtonProps) {
+  const [armed, setArmed] = useState(false);
+
+  useEffect(() => {
+    if (!armed) return;
+    const timer = window.setTimeout(() => setArmed(false), 4000);
+    return () => window.clearTimeout(timer);
+  }, [armed]);
+
+  return (
+    <Button
+      {...rest}
+      variant={armed ? "danger" : variant}
+      aria-live="polite"
+      onClick={() => {
+        if (armed) {
+          setArmed(false);
+          onConfirm();
+        } else {
+          setArmed(true);
+        }
+      }}
+    >
+      {armed ? confirmLabel : children}
+    </Button>
   );
 }
 

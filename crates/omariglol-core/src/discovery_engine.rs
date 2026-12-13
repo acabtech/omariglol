@@ -333,6 +333,15 @@ impl DiscoveryCache {
         self.entries.is_empty()
     }
 
+    /// Remove one entry by cache key (`CachedInstrument::key`).
+    ///
+    /// Returns whether an entry was present. This is the per-instrument
+    /// counterpart to [`Self::clear`], so a mis-detected device can be
+    /// forgotten without discarding every other result.
+    pub fn remove(&mut self, key: &str) -> bool {
+        self.entries.remove(key).is_some()
+    }
+
     /// Remove every entry.
     pub fn clear(&mut self) {
         self.entries.clear();
@@ -740,6 +749,26 @@ mod tests {
         assert_eq!(cache.len(), 2);
         assert!(cache.get_by_key("usb:0x1AB1:0x04CE:AAA").is_some());
         assert!(cache.get_by_key("usb:0x1AB1:0x04CE:BBB").is_some());
+    }
+
+    #[test]
+    fn test_cache_remove_one_entry() {
+        let mut cache = DiscoveryCache::new(300);
+        cache.insert(CachedInstrument::from_probe(
+            &probe("192.168.1.50", "RIGOL TECHNOLOGIES,DS1054Z,SN,1.0"),
+            None,
+            300,
+        ));
+        cache.insert(CachedInstrument::from_probe(
+            &probe("192.168.1.51", "RIGOL TECHNOLOGIES,DS1054Z,SN2,1.0"),
+            None,
+            300,
+        ));
+        assert!(cache.remove("192.168.1.50"));
+        assert_eq!(cache.len(), 1);
+        assert!(cache.get_any("192.168.1.50".parse().unwrap()).is_none());
+        assert!(cache.get_any("192.168.1.51".parse().unwrap()).is_some());
+        assert!(!cache.remove("192.168.1.50"));
     }
 
     #[test]

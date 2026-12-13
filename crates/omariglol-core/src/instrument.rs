@@ -179,6 +179,9 @@ pub struct Instrument {
     /// SCPI command groups the instrument is believed to support.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub capabilities: Vec<String>,
+    /// A user-chosen display label, overriding the one derived from the device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_label: Option<String>,
 }
 
 impl Instrument {
@@ -195,12 +198,17 @@ impl Instrument {
             last_error: None,
             last_activity_ms: None,
             capabilities: Vec::new(),
+            custom_label: None,
         }
     }
 
-    /// A short human label: the mDNS name, hostname or address.
+    /// A short human label: the user's label, else the mDNS name, hostname or
+    /// address.
     pub fn label(&self) -> String {
-        self.device.label()
+        self.custom_label
+            .clone()
+            .filter(|label| !label.trim().is_empty())
+            .unwrap_or_else(|| self.device.label())
     }
 
     /// The instrument type inferred from `*IDN?`, when known.

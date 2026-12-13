@@ -69,6 +69,30 @@ pub struct WorkspaceMetadata {
     pub version: u32,
 }
 
+/// A post-add edit to one instrument's configuration.
+///
+/// Every field is optional so a caller only changes what the user touched.
+/// `label` and `port` are doubly optional: the outer `None` means "leave it",
+/// while `Some(None)` clears the override.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct InstrumentUpdate {
+    /// A new display label; `Some(None)` restores the derived label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<Option<String>>,
+    /// A new transport.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<Transport>,
+    /// A new explicit port.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    /// Clear the explicit port back to the transport default.
+    #[serde(default)]
+    pub clear_port: bool,
+    /// A new socket timeout, in seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_secs: Option<u64>,
+}
+
 /// A named collection of instruments and automation artifacts.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Workspace {
@@ -194,6 +218,82 @@ impl Workspace {
         self.instruments
             .iter_mut()
             .find(|instrument| &instrument.id == id)
+    }
+
+    /// Apply a post-add configuration edit, returning the instrument's id.
+    ///
+    /// Changing the transport re-keys the instrument, because its id encodes
+    /// the transport. References from presets, rules and triggers follow the
+    /// move. Returns `None` when the instrument does not exist or the new id
+    /// would collide with another instrument.
+    pub fn update_instrument(
+        &mut self,
+        id: &InstrumentId,
+        update: &InstrumentUpdate,
+    ) -> Option<InstrumentId> {
+        let index = self
+            .instruments
+            .iter()
+            .position(|instrument| &instrument.id == id)?;
+        let transport = update
+            .transport
+            .unwrap_or(self.instruments[index].config.transport);
+        let new_id = InstrumentId::from_device(&self.instruments[index].device, transport);
+        if new_id != *id && self.instrument(&new_id).is_some() {
+            return None;
+        }
+
+        let instrument = &mut self.instruments[index];
+        if let Some(label) = &update.label {
+            instrument.custom_label = label.clone().filter(|label| !label.trim().is_empty());
+        }
+        if let Some(transport) = update.transport {
+            instrument.config.transport = transport;
+            // A port belongs to a transport: drop the old one unless the
+            // caller supplies a replacement.
+            instrument.config.port = None;
+        }
+        if update.clear_port {
+            instrument.config.port = None;
+        } else if let Some(port) = update.port {
+            instrument.config.port = Some(port);
+        }
+        if let Some(timeout) = update.timeout_secs {
+            instrument.config.timeout_secs = timeout.max(1);
+        }
+        instrument.id = new_id.clone();
+        instrument.touch(now_millis());
+
+        if new_id != *id {
+            self.remap_instrument(id, &new_id);
+        }
+        self.touch();
+        Some(new_id)
+    }
+
+    /// Move every reference to an instrument from `old` to `new`.
+    fn remap_instrument(&mut self, old: &InstrumentId, new: &InstrumentId) {
+        for preset in &mut self.presets {
+            if let Some(commands) = preset.commands.remove(old) {
+                preset.commands.insert(new.clone(), commands);
+            }
+        }
+        for rule in &mut self.rules {
+            if &rule.source == old {
+                rule.source = new.clone();
+            }
+            if &rule.target == old {
+                rule.target = new.clone();
+            }
+        }
+        for trigger in &mut self.triggers {
+            if &trigger.source == old {
+                trigger.source = new.clone();
+            }
+            if &trigger.target == old {
+                trigger.target = new.clone();
+            }
+        }
     }
 
     /// Look up an instrument by its display label.
@@ -655,5 +755,83 @@ mod tests {
         let mut manager = WorkspaceManager::with_dir(&dir);
         assert_eq!(manager.load_all().unwrap(), 0);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_update_instrument_config_and_label() {
+        let mut workspace = Workspace::new("Editable");
+        let id = workspace.add_instrument(device("192.168.1.50"));
+
+        let update = InstrumentUpdate {
+            label: Some(Some("Bench scope".to_string())),
+            port: Some(5025),
+            timeout_secs: Some(9),
+            ..InstrumentUpdate::default()
+        };
+        let same_id = workspace.update_instrument(&id, &update).unwrap();
+        assert_eq!(same_id, id);
+        let instrument = workspace.instrument(&id).unwrap();
+        assert_eq!(instrument.label(), "Bench scope");
+        assert_eq!(instrument.config.port, Some(5025));
+        assert_eq!(instrument.config.timeout_secs, 9);
+
+        // Clearing the label falls back to the device-derived one.
+        let cleared = InstrumentUpdate {
+            label: Some(None),
+            clear_port: true,
+            ..InstrumentUpdate::default()
+        };
+        workspace.update_instrument(&id, &cleared).unwrap();
+        let instrument = workspace.instrument(&id).unwrap();
+        assert_eq!(instrument.label(), "192.168.1.50");
+        assert_eq!(instrument.config.port, None);
+    }
+
+    #[test]
+    fn test_update_instrument_transport_rekeys_references() {
+        let mut workspace = Workspace::new("Rekey");
+        let id = workspace.add_instrument_configured(
+            device("192.168.1.50"),
+            Transport::Raw,
+            Some(5025),
+            3,
+        );
+        assert_eq!(id.as_str(), "raw:192.168.1.50");
+
+        let mut preset = Preset::new("p1", "P");
+        preset.add_command(id.clone(), ":VOLT 1");
+        workspace.add_preset(preset);
+        let mut rule = Rule::new("r1", "R", id.clone(), id.clone());
+        rule.action = ":INIT".to_string();
+        workspace.add_rule(rule);
+
+        let update = InstrumentUpdate {
+            transport: Some(Transport::Vxi11),
+            ..InstrumentUpdate::default()
+        };
+        let new_id = workspace.update_instrument(&id, &update).unwrap();
+        assert_eq!(new_id.as_str(), "vxi11:192.168.1.50");
+        assert!(workspace.instrument(&id).is_none());
+        assert_eq!(workspace.instrument(&new_id).unwrap().config.port, None);
+        assert!(workspace.presets[0].commands.contains_key(&new_id));
+        assert_eq!(workspace.rules[0].source, new_id);
+        assert_eq!(workspace.rules[0].target, new_id);
+    }
+
+    #[test]
+    fn test_update_instrument_rejects_collision() {
+        let mut workspace = Workspace::new("Collision");
+        let raw =
+            workspace.add_instrument_configured(device("192.168.1.50"), Transport::Raw, None, 3);
+        let vxi =
+            workspace.add_instrument_configured(device("192.168.1.50"), Transport::Vxi11, None, 3);
+        assert_ne!(raw, vxi);
+
+        let update = InstrumentUpdate {
+            transport: Some(Transport::Vxi11),
+            ..InstrumentUpdate::default()
+        };
+        assert_eq!(workspace.update_instrument(&raw, &update), None);
+        assert!(workspace.instrument(&raw).is_some());
     }
 }

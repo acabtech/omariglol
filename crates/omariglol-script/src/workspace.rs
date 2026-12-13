@@ -41,7 +41,7 @@ use omariglol_core::rule::{Comparison, EvaluationMode, Rule};
 use omariglol_core::timeline::{TimelineEvent, TimelineEventKind};
 use omariglol_core::transport::Session;
 use omariglol_core::trigger::Trigger;
-use omariglol_core::workspace::{Workspace as CoreWorkspace, now_millis};
+use omariglol_core::workspace::{InstrumentUpdate, Workspace as CoreWorkspace, now_millis};
 
 use crate::context;
 use crate::module::timeout_from_secs;
@@ -83,11 +83,61 @@ impl WorkspaceData {
             .timeline
             .record(TimelineEvent::new(now_millis(), instrument, kind, message));
     }
+
+    /// Persist the workspace to its directory, if it has one.
+    fn persist(&self) -> PyResult<()> {
+        let Some(dir) = &self.dir else {
+            return Ok(());
+        };
+        std::fs::create_dir_all(dir).map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        let path = dir.join(format!("{}.json", self.inner.id.as_str()));
+        let json = serde_json::to_string_pretty(&self.inner)
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        std::fs::write(path, json).map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Apply a configuration edit, keeping sessions and aliases aligned when
+    /// the instrument is re-keyed, then persist the result.
+    fn update_instrument(
+        &mut self,
+        id: &InstrumentId,
+        update: &InstrumentUpdate,
+    ) -> PyResult<InstrumentId> {
+        let new_id = self
+            .inner
+            .update_instrument(id, update)
+            .ok_or_else(|| PyKeyError::new_err(format!("cannot update instrument '{id}'")))?;
+        if &new_id != id {
+            if let Some(session) = self.sessions.remove(id) {
+                self.sessions.insert(new_id.clone(), session);
+            }
+            for alias in self.aliases.values_mut() {
+                if alias == id {
+                    *alias = new_id.clone();
+                }
+            }
+        }
+        self.persist()?;
+        Ok(new_id)
+    }
 }
 
 /// Translate a core error into a Python exception.
 fn to_pyerr(err: omariglol_core::Error) -> PyErr {
     PyRuntimeError::new_err(err.to_string())
+}
+
+/// Parse a transport name coming from Python.
+fn parse_transport(name: &str) -> PyResult<Transport> {
+    match name {
+        "vxi11" => Ok(Transport::Vxi11),
+        "raw" => Ok(Transport::Raw),
+        "usb" => Ok(Transport::Usb),
+        other => Err(PyValueError::new_err(format!(
+            "unknown transport '{other}' (expected 'vxi11', 'raw' or 'usb')"
+        ))),
+    }
 }
 
 /// The default directory workspaces are stored in.
@@ -151,6 +201,90 @@ impl WorkspaceInstrument {
         data.inner
             .instrument(&self.id)
             .and_then(|instrument| instrument.idn.clone())
+    }
+
+    /// The instrument's display label.
+    #[getter]
+    fn label(&self) -> String {
+        let data = self.data.lock().unwrap();
+        data.inner
+            .instrument(&self.id)
+            .map(|instrument| instrument.label())
+            .unwrap_or_else(|| self.name.clone())
+    }
+
+    /// Set a display label; `None` restores the device-derived one.
+    #[setter]
+    fn set_label(&mut self, label: Option<String>) -> PyResult<()> {
+        self.apply(&InstrumentUpdate {
+            label: Some(label),
+            ..InstrumentUpdate::default()
+        })
+    }
+
+    /// The transport used to reach the instrument.
+    #[getter]
+    fn transport(&self) -> String {
+        let data = self.data.lock().unwrap();
+        data.inner
+            .instrument(&self.id)
+            .map(|instrument| instrument.config.transport.to_string())
+            .unwrap_or_default()
+    }
+
+    /// Change the transport. The instrument is re-keyed if its id encodes it.
+    #[setter]
+    fn set_transport(&mut self, transport: &str) -> PyResult<()> {
+        let transport = parse_transport(transport)?;
+        self.apply(&InstrumentUpdate {
+            transport: Some(transport),
+            ..InstrumentUpdate::default()
+        })
+    }
+
+    /// The explicit port override, if any.
+    #[getter]
+    fn port(&self) -> Option<u16> {
+        let data = self.data.lock().unwrap();
+        data.inner
+            .instrument(&self.id)
+            .and_then(|instrument| instrument.config.port)
+    }
+
+    /// Set the port; `None` clears it back to the transport default.
+    #[setter]
+    fn set_port(&mut self, port: Option<u16>) -> PyResult<()> {
+        let update = match port {
+            Some(port) => InstrumentUpdate {
+                port: Some(port),
+                ..InstrumentUpdate::default()
+            },
+            None => InstrumentUpdate {
+                clear_port: true,
+                ..InstrumentUpdate::default()
+            },
+        };
+        self.apply(&update)
+    }
+
+    /// The socket timeout, in seconds.
+    #[getter]
+    fn timeout(&self) -> f64 {
+        let data = self.data.lock().unwrap();
+        data.inner
+            .instrument(&self.id)
+            .map(|instrument| instrument.config.timeout().as_secs_f64())
+            .unwrap_or(0.0)
+    }
+
+    /// Set the socket timeout, in seconds.
+    #[setter]
+    fn set_timeout(&mut self, timeout: f64) -> PyResult<()> {
+        let timeout = timeout_from_secs(timeout)?;
+        self.apply(&InstrumentUpdate {
+            timeout_secs: Some(persisted_timeout_secs(timeout)),
+            ..InstrumentUpdate::default()
+        })
     }
 
     /// Write a command, adding a terminator if the caller omitted one.
@@ -253,6 +387,20 @@ impl WorkspaceInstrument {
 
     fn __repr__(&self) -> String {
         format!("<omariglol.WorkspaceInstrument {}>", self.name)
+    }
+}
+
+impl WorkspaceInstrument {
+    /// Apply a configuration update, refreshing the cached id and name.
+    fn apply(&mut self, update: &InstrumentUpdate) -> PyResult<()> {
+        let mut data = self.data.lock().unwrap();
+        self.id = data.update_instrument(&self.id, update)?;
+        self.name = data
+            .inner
+            .instrument(&self.id)
+            .map(|instrument| instrument.label())
+            .unwrap_or_else(|| self.name.clone());
+        Ok(())
     }
 }
 
@@ -443,6 +591,51 @@ impl Workspace {
         )
     }
 
+    /// Edit an instrument that is already in the workspace.
+    ///
+    /// An empty label clears it. `port` is only applied when `clear_port` is
+    /// false; `clear_port=True` restores the transport default.
+    #[pyo3(signature = (name, label=None, transport=None, port=None, clear_port=false, timeout=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn configure(
+        &self,
+        name: &str,
+        label: Option<String>,
+        transport: Option<&str>,
+        port: Option<u16>,
+        clear_port: bool,
+        timeout: Option<f64>,
+    ) -> PyResult<()> {
+        let id = {
+            let data = self.data.lock().unwrap();
+            data.resolve_id(name)
+                .ok_or_else(|| PyKeyError::new_err(format!("no instrument '{name}'")))?
+        };
+        let transport = match transport {
+            Some(transport) => Some(parse_transport(transport)?),
+            None => None,
+        };
+        let timeout_secs = match timeout {
+            Some(timeout) => Some(persisted_timeout_secs(timeout_from_secs(timeout)?)),
+            None => None,
+        };
+        let update = InstrumentUpdate {
+            label: label.map(|label| {
+                if label.trim().is_empty() {
+                    None
+                } else {
+                    Some(label)
+                }
+            }),
+            transport,
+            port,
+            clear_port,
+            timeout_secs,
+        };
+        self.data.lock().unwrap().update_instrument(&id, &update)?;
+        Ok(())
+    }
+
     /// Add an instrument and connect it, returning its handle.
     #[pyo3(signature = (address, transport="vxi11", port=None, timeout=3.0))]
     fn add_instrument(
@@ -454,16 +647,7 @@ impl Workspace {
         timeout: f64,
     ) -> PyResult<Py<WorkspaceInstrument>> {
         let timeout = timeout_from_secs(timeout)?;
-        let kind = match transport {
-            "vxi11" => Transport::Vxi11,
-            "raw" => Transport::Raw,
-            "usb" => Transport::Usb,
-            other => {
-                return Err(PyValueError::new_err(format!(
-                    "unknown transport '{other}' (expected 'vxi11', 'raw' or 'usb')"
-                )));
-            }
-        };
+        let kind = parse_transport(transport)?;
         let mut device =
             omariglol_core::device::Device::from_address(address, kind).map_err(to_pyerr)?;
         match kind {
@@ -479,6 +663,9 @@ impl Workspace {
             instrument.config.port = port;
             instrument.config.timeout_secs = persisted_timeout_secs(timeout);
         }
+        // Structural change: save before connecting so a failed connection
+        // cannot leave the file out of step with the in-memory workspace.
+        data.persist()?;
         let target = {
             let instrument = data.inner.instrument(&id).expect("just added");
             let mut target = Target::from_device(&instrument.device, kind).with_timeout(timeout);
@@ -570,6 +757,7 @@ impl Workspace {
             TimelineEventKind::Command,
             format!("removed instrument {name}"),
         );
+        data.persist()?;
         Ok(())
     }
 
@@ -653,6 +841,7 @@ impl Workspace {
             }
         }
         self.data.lock().unwrap().inner.add_preset(preset);
+        self.data.lock().unwrap().persist()?;
         Ok(())
     }
 
@@ -693,6 +882,7 @@ impl Workspace {
         rule.fallback = fallback.map(str::to_string);
         rule.mode = EvaluationMode::Continuous;
         self.data.lock().unwrap().inner.add_rule(rule);
+        self.data.lock().unwrap().persist()?;
         Ok(())
     }
 
@@ -720,6 +910,7 @@ impl Workspace {
             .inner
             .add_trigger(trigger)
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        self.data.lock().unwrap().persist()?;
         let _ = name;
         Ok(())
     }
@@ -886,16 +1077,24 @@ impl Workspace {
 
     /// Persist the workspace to its directory.
     fn save(&self) -> PyResult<()> {
-        let data = self.data.lock().unwrap();
-        let Some(dir) = &data.dir else {
-            return Ok(());
-        };
-        std::fs::create_dir_all(dir).map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
-        let path = dir.join(format!("{}.json", data.inner.id.as_str()));
-        let json = serde_json::to_string_pretty(&data.inner)
-            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
-        std::fs::write(path, json).map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
-        Ok(())
+        self.data.lock().unwrap().persist()
+    }
+
+    /// Enter a context that saves the workspace on exit.
+    fn __enter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    /// Save the workspace when the `with` block ends.
+    #[pyo3(signature = (_exc_type=None, _exc_value=None, _traceback=None))]
+    fn __exit__(
+        &self,
+        _exc_type: Option<Bound<'_, PyAny>>,
+        _exc_value: Option<Bound<'_, PyAny>>,
+        _traceback: Option<Bound<'_, PyAny>>,
+    ) -> PyResult<bool> {
+        self.save()?;
+        Ok(false)
     }
 
     fn __repr__(&self) -> String {
@@ -1073,5 +1272,67 @@ mod tests {
             let value = python_to_json(&"hi".into_pyobject(py).unwrap().into_any()).unwrap();
             assert_eq!(value, serde_json::json!("hi"));
         });
+    }
+
+    #[test]
+    fn test_workspace_autosaves_structural_changes() {
+        let dir = std::env::temp_dir().join(format!("omariglol-autosave-{}", now_millis()));
+        let mut core = CoreWorkspace::new("Autosave");
+        core.add_instrument(omariglol_core::device::Device::manual(
+            "192.168.1.50".parse().unwrap(),
+        ));
+        let workspace = Workspace::from_core(core, Some(dir.clone()));
+
+        workspace.remove_instrument("192.168.1.50").unwrap();
+
+        // No explicit save(): the removal is already on disk.
+        let loaded = load_workspace(&dir, "Autosave").unwrap();
+        assert!(loaded.instruments.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_workspace_configure_edits_and_persists() {
+        let dir = std::env::temp_dir().join(format!("omariglol-configure-{}", now_millis()));
+        let mut core = CoreWorkspace::new("Configure");
+        core.add_instrument(omariglol_core::device::Device::manual(
+            "192.168.1.50".parse().unwrap(),
+        ));
+        let workspace = Workspace::from_core(core, Some(dir.clone()));
+
+        workspace
+            .configure(
+                "192.168.1.50",
+                Some("Bench scope".to_string()),
+                Some("raw"),
+                Some(5025),
+                false,
+                Some(2.5),
+            )
+            .unwrap();
+
+        let loaded = load_workspace(&dir, "Configure").unwrap();
+        let instrument = &loaded.instruments[0];
+        assert_eq!(instrument.label(), "Bench scope");
+        assert_eq!(instrument.config.transport, Transport::Raw);
+        assert_eq!(instrument.config.port, Some(5025));
+        assert_eq!(instrument.config.timeout_secs, 3);
+        assert_eq!(instrument.id.as_str(), "raw:192.168.1.50");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_workspace_context_manager_saves_on_exit() {
+        let dir = std::env::temp_dir().join(format!("omariglol-context-{}", now_millis()));
+        let workspace = Workspace::from_core(CoreWorkspace::new("Context"), Some(dir.clone()));
+        {
+            let mut data = workspace.data.lock().unwrap();
+            data.inner.name = "Context edited".to_string();
+        }
+        workspace.__exit__(None, None, None).unwrap();
+
+        let loaded = load_workspace(&dir, "Context edited").unwrap();
+        assert_eq!(loaded.name, "Context edited");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

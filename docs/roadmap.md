@@ -141,5 +141,6 @@ Python scripting plus Omarchy integration.
 - [ ] Instrument profile database beyond the current driver table
 - [x] Screenshot diffing for regression runs (`riglol screenshot-diff`)
 - [ ] HDF5 data export (CSV already lands through `CsvLogger`)
-- [ ] LXI event / `*SRQ` subscription
+- [x] LXI `*SRQ` subscription (VXI-11 interrupt channel)
+- [ ] LXI event subscription
 - [x] HiSLIP transport (`riglol ... --hislip`, IVI-6.1 synchronized mode)

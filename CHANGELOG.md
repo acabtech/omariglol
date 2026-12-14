@@ -8,6 +8,14 @@ semantic versioning.
 
 ### Added
 
+- **LXI `*SRQ` subscription** over the VXI-11 interrupt channel:
+  `Vxi11Transport::subscribe_srq(handle)` advertises a local interrupt
+  listener with `create_intr_chan` and enables it with `device_enable_srq`;
+  `wait_srq(timeout)` receives the instrument's one-way `device_intr_srq`
+  call and verifies the echoed handle; `unsubscribe_srq()` disables and tears
+  the channel down (also on drop). Tested against a fake VXI-11 RPC server
+  that connects back to the advertised port, plus the XDR encoders and the
+  interrupt-call parser.
 - **HiSLIP transport** (IVI-6.1, synchronized mode): `Transport::HiSlip` and
   `--hislip` on the SCPI-facing CLI commands, a handshake over the synchronous
   and asynchronous channels, `Data`/`DataEnd` message reassembly with the

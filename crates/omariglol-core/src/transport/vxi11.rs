@@ -4,8 +4,9 @@
 //! Flow: resolve the `DEVICE_CORE` program through the portmapper on port 111,
 //! `create_link` to obtain a link id, then `device_write` / `device_read` pairs.
 
-use std::net::{IpAddr, SocketAddr};
-use std::time::Duration;
+use std::io::Read;
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
+use std::time::{Duration, Instant};
 
 use super::ScpiTransport;
 use super::rpc::{self, IPPROTO_TCP, RpcClient, Xdr, XdrReader};
@@ -142,7 +143,8 @@ fn encode_link(lid: i32) -> Vec<u8> {
 
 /// `Device_RemoteParms { lid, func }` where `func` is a `Device_RemoteFunc`.
 ///
-/// We do not run an interrupt channel, so the remote function is all zeroes
+/// The interrupt channel is managed separately by
+/// [`Vxi11Transport::subscribe_srq`], so this remote function is all zeroes
 /// with the TCP address family, matching liblxi.
 fn encode_remote(lid: i32) -> Vec<u8> {
     let mut x = Xdr::new();
@@ -153,6 +155,210 @@ fn encode_remote(lid: i32) -> Vec<u8> {
     x.u32(0); // progVers
     x.i32(0); // progFamily = DEVICE_TCP
     x.into_bytes()
+}
+
+// ---------------------------------------------------------------------------
+// Interrupt channel (service requests)
+// ---------------------------------------------------------------------------
+
+/// VXI-11 `DEVICE_INTR` program number: the interrupt channel.
+pub const DEVICE_INTR: u32 = 0x0006_07B1;
+/// VXI-11 `DEVICE_INTR` version.
+pub const DEVICE_INTR_VERSION: u32 = 1;
+/// `device_intr_srq` procedure number.
+pub const PROC_DEVICE_INTR_SRQ: u32 = 30;
+/// `Device_AddrFamily::DEVICE_TCP`, the only family this client advertises.
+pub const ADDR_FAMILY_TCP: u32 = 0;
+
+/// The largest interrupt RPC record accepted, so a bad length cannot exhaust
+/// memory.
+const MAX_INTR_RECORD: usize = 64 * 1024;
+
+/// `Device_RemoteFunc { hostAddr, hostPort, progNum, progVers, progFamily }`
+/// for `create_intr_chan`.
+fn encode_create_intr_chan(host_addr: u32, host_port: u16) -> Vec<u8> {
+    let mut x = Xdr::new();
+    x.u32(host_addr);
+    x.u32(u32::from(host_port));
+    x.u32(DEVICE_INTR);
+    x.u32(DEVICE_INTR_VERSION);
+    x.u32(ADDR_FAMILY_TCP);
+    x.into_bytes()
+}
+
+/// `Device_EnableSrqParms { lid, enable, handle }`.
+fn encode_enable_srq(lid: i32, enable: bool, handle: &[u8]) -> Vec<u8> {
+    let mut x = Xdr::new();
+    x.i32(lid);
+    x.bool(enable);
+    x.opaque(handle);
+    x.into_bytes()
+}
+
+/// One `device_intr_srq` call the instrument sent on the interrupt channel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InterruptCall {
+    /// RPC transaction id.
+    pub xid: u32,
+    /// Program number (must be [`DEVICE_INTR`]).
+    pub prog: u32,
+    /// Program version.
+    pub vers: u32,
+    /// Procedure number (must be [`PROC_DEVICE_INTR_SRQ`]).
+    pub proc: u32,
+    /// The handle echoed from `device_enable_srq`.
+    pub handle: Vec<u8>,
+}
+
+/// Parse an ONC RPC CALL for `device_intr_srq`.
+pub fn parse_interrupt_call(body: &[u8]) -> Result<InterruptCall> {
+    let mut reader = XdrReader::new(body);
+    let xid = reader.u32()?;
+    let message_type = reader.u32()?;
+    if message_type != rpc::RPC_CALL {
+        return Err(Error::Malformed(format!(
+            "interrupt RPC is not a CALL (message type {message_type})"
+        )));
+    }
+    let rpc_version = reader.u32()?;
+    if rpc_version != rpc::RPC_VERSION {
+        return Err(Error::Malformed(format!(
+            "interrupt RPC version {rpc_version} is not {}",
+            rpc::RPC_VERSION
+        )));
+    }
+    let prog = reader.u32()?;
+    let vers = reader.u32()?;
+    let proc = reader.u32()?;
+    reader.skip_auth()?; // credentials
+    reader.skip_auth()?; // verifier
+    let handle = reader.opaque()?.to_vec();
+    Ok(InterruptCall {
+        xid,
+        prog,
+        vers,
+        proc,
+        handle,
+    })
+}
+
+/// Read one RPC record (possibly fragmented) from the interrupt connection.
+fn read_record(stream: &mut TcpStream) -> Result<Vec<u8>> {
+    let mut body = Vec::new();
+    loop {
+        let mut marker = [0u8; 4];
+        stream.read_exact(&mut marker)?;
+        let raw = u32::from_be_bytes(marker);
+        let last = raw & 0x8000_0000 != 0;
+        let len = (raw & 0x7FFF_FFFF) as usize;
+        if len > MAX_INTR_RECORD {
+            return Err(Error::Malformed(format!(
+                "interrupt RPC record of {len} bytes exceeds the {MAX_INTR_RECORD}-byte maximum"
+            )));
+        }
+        let start = body.len();
+        body.resize(start + len, 0);
+        stream.read_exact(&mut body[start..])?;
+        if last {
+            return Ok(body);
+        }
+    }
+}
+
+/// Accept a connection until `deadline`, or report that none came.
+fn accept_until(listener: &TcpListener, deadline: Instant) -> Result<Option<TcpStream>> {
+    loop {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                stream.set_nonblocking(false)?;
+                return Ok(Some(stream));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                let now = Instant::now();
+                if now >= deadline {
+                    return Ok(None);
+                }
+                std::thread::sleep((deadline - now).min(Duration::from_millis(20)));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+/// The client side of a VXI-11 interrupt channel.
+///
+/// VXI-11 reverses the usual roles for interrupts: the *client* listens and
+/// the instrument connects back and sends a one-way `device_intr_srq` RPC.
+/// [`Vxi11Transport::subscribe_srq`] advertises this listener with
+/// `create_intr_chan` and enables it with `device_enable_srq`.
+pub struct InterruptChannel {
+    listener: TcpListener,
+    stream: Option<TcpStream>,
+    handle: Vec<u8>,
+}
+
+impl InterruptChannel {
+    /// Bind an interrupt listener that expects `handle` back on each SRQ.
+    pub fn bind(handle: impl Into<Vec<u8>>) -> Result<Self> {
+        let listener = TcpListener::bind((std::net::Ipv4Addr::UNSPECIFIED, 0))?;
+        listener.set_nonblocking(true)?;
+        Ok(Self {
+            listener,
+            stream: None,
+            handle: handle.into(),
+        })
+    }
+
+    /// The port to advertise in `create_intr_chan`.
+    pub fn port(&self) -> Result<u16> {
+        Ok(self.listener.local_addr()?.port())
+    }
+
+    /// The handle passed back by the instrument.
+    pub fn handle(&self) -> &[u8] {
+        &self.handle
+    }
+
+    /// Wait up to `timeout` for the next service request.
+    ///
+    /// Returns `Ok(true)` when `device_intr_srq` arrived with the expected
+    /// handle and `Ok(false)` on timeout. The one-way RPC gets no reply, per
+    /// the specification.
+    pub fn wait(&mut self, timeout: Duration) -> Result<bool> {
+        let deadline = Instant::now() + timeout;
+        if self.stream.is_none() {
+            let Some(stream) = accept_until(&self.listener, deadline)? else {
+                return Ok(false);
+            };
+            self.stream = Some(stream);
+        }
+        let stream = self.stream.as_mut().expect("accepted above");
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        stream.set_read_timeout(Some(remaining.max(Duration::from_millis(1))))?;
+
+        let record = match read_record(stream) {
+            Ok(record) => record,
+            Err(error) if error.is_timeout() => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        let call = parse_interrupt_call(&record)?;
+        if call.prog != DEVICE_INTR
+            || call.vers != DEVICE_INTR_VERSION
+            || call.proc != PROC_DEVICE_INTR_SRQ
+        {
+            return Err(Error::Malformed(format!(
+                "unexpected interrupt RPC {}/{}/{} (expected {DEVICE_INTR}/{DEVICE_INTR_VERSION}/{PROC_DEVICE_INTR_SRQ})",
+                call.prog, call.vers, call.proc
+            )));
+        }
+        if call.handle != self.handle {
+            return Err(Error::Malformed(format!(
+                "interrupt handle {:02x?} does not match the subscribed {:02x?}",
+                call.handle, self.handle
+            )));
+        }
+        Ok(true)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -168,6 +374,8 @@ pub struct Vxi11Transport {
     last_reason: i32,
     addr: SocketAddr,
     closed: bool,
+    /// The interrupt channel, once `subscribe_srq` has set one up.
+    srq: Option<InterruptChannel>,
 }
 
 impl Vxi11Transport {
@@ -222,6 +430,7 @@ impl Vxi11Transport {
             last_reason: 0,
             addr,
             closed: false,
+            srq: None,
         })
     }
 
@@ -273,6 +482,59 @@ impl Vxi11Transport {
             let params = encode_link(self.lid);
             self.call_error(PROC_DEVICE_UNLOCK, &params)
         }
+    }
+
+    /// Subscribe to the instrument's service requests.
+    ///
+    /// Binds a local interrupt channel, advertises it with `create_intr_chan`
+    /// and enables SRQ with `device_enable_srq`. `handle` is opaque to the
+    /// instrument and comes back in each interrupt, identifying this link.
+    pub fn subscribe_srq(&mut self, handle: &[u8]) -> Result<()> {
+        if self.srq.is_some() {
+            return Err(Error::Other(
+                "SRQ is already subscribed on this link".to_string(),
+            ));
+        }
+        let local = self.rpc.local_addr()?;
+        let IpAddr::V4(local_ip) = local.ip() else {
+            return Err(Error::Unsupported(
+                "VXI-11 interrupt channels carry IPv4 addresses only".to_string(),
+            ));
+        };
+        let channel = InterruptChannel::bind(handle)?;
+        let params = encode_create_intr_chan(u32::from(local_ip), channel.port()?);
+        self.call_error(PROC_CREATE_INTR_CHAN, &params)?;
+        let params = encode_enable_srq(self.lid, true, handle);
+        if let Err(error) = self.call_error(PROC_DEVICE_ENABLE_SRQ, &params) {
+            // Don't leave the instrument with a channel nobody listens on.
+            let _ = self.call_error(PROC_DESTROY_INTR_CHAN, &[]);
+            return Err(error);
+        }
+        self.srq = Some(channel);
+        Ok(())
+    }
+
+    /// Wait up to `timeout` for the instrument's next service request.
+    ///
+    /// Returns `Ok(true)` when one arrived. Requires
+    /// [`subscribe_srq`](Self::subscribe_srq).
+    pub fn wait_srq(&mut self, timeout: Duration) -> Result<bool> {
+        let channel = self
+            .srq
+            .as_mut()
+            .ok_or_else(|| Error::Other("SRQ is not subscribed on this link".to_string()))?;
+        channel.wait(timeout)
+    }
+
+    /// Disable SRQ and tear the interrupt channel down.
+    pub fn unsubscribe_srq(&mut self) -> Result<()> {
+        let Some(channel) = self.srq.take() else {
+            return Ok(());
+        };
+        let params = encode_enable_srq(self.lid, false, channel.handle());
+        let disabled = self.call_error(PROC_DEVICE_ENABLE_SRQ, &params);
+        let destroyed = self.call_error(PROC_DESTROY_INTR_CHAN, &[]);
+        disabled.and(destroyed)
     }
 
     /// Read the status byte — the VXI-11 equivalent of `*STB?`.
@@ -400,7 +662,10 @@ impl ScpiTransport for Vxi11Transport {
 
 impl Drop for Vxi11Transport {
     fn drop(&mut self) {
-        // Best effort: a failure to destroy the link is not actionable here.
+        // Best effort: a failure here is not actionable.
+        if !self.closed {
+            let _ = self.unsubscribe_srq();
+        }
         let _ = self.close();
     }
 }
@@ -416,6 +681,7 @@ pub fn has_vxi11(addr: IpAddr, timeout: Duration) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::device::Transport;
 
     #[test]
     fn test_create_link_encoding() {
@@ -539,5 +805,290 @@ mod tests {
         // report false rather than panic.
         let result = has_vxi11("192.0.2.1".parse().unwrap(), Duration::from_millis(50));
         assert!(!result);
+    }
+
+    // ---- interrupt channel ---------------------------------------------
+
+    use std::io::Write;
+    use std::net::Ipv4Addr;
+
+    /// A one-way `device_intr_srq` CALL body (no record marker).
+    fn intr_call_body(xid: u32, handle: &[u8]) -> Vec<u8> {
+        let mut x = Xdr::new();
+        x.u32(xid);
+        x.u32(rpc::RPC_CALL);
+        x.u32(rpc::RPC_VERSION);
+        x.u32(DEVICE_INTR);
+        x.u32(DEVICE_INTR_VERSION);
+        x.u32(PROC_DEVICE_INTR_SRQ);
+        x.u32(0); // credentials: AUTH_NULL
+        x.u32(0);
+        x.u32(0); // verifier: AUTH_NULL
+        x.u32(0);
+        x.opaque(handle);
+        x.into_bytes()
+    }
+
+    /// The same CALL wrapped in a single-fragment record marker.
+    fn intr_call(xid: u32, handle: &[u8]) -> Vec<u8> {
+        let body = intr_call_body(xid, handle);
+        let mut record = Vec::new();
+        record.extend_from_slice(&((body.len() as u32) | 0x8000_0000).to_be_bytes());
+        record.extend_from_slice(&body);
+        record
+    }
+
+    fn send_intrs(port: u16, handle: &[u8], count: usize) {
+        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        for _ in 0..count {
+            stream.write_all(&intr_call(42, handle)).unwrap();
+        }
+        stream.flush().unwrap();
+    }
+
+    fn send_intr(port: u16, handle: &[u8]) {
+        send_intrs(port, handle, 1);
+    }
+
+    #[test]
+    fn test_create_intr_chan_encoding() {
+        let bytes = encode_create_intr_chan(0xC0A8_0102, 40000);
+        let mut reader = XdrReader::new(&bytes);
+        assert_eq!(reader.u32().unwrap(), 0xC0A8_0102);
+        assert_eq!(reader.u32().unwrap(), 40000);
+        assert_eq!(reader.u32().unwrap(), DEVICE_INTR);
+        assert_eq!(reader.u32().unwrap(), DEVICE_INTR_VERSION);
+        assert_eq!(reader.u32().unwrap(), ADDR_FAMILY_TCP);
+        assert_eq!(reader.remaining(), 0);
+    }
+
+    #[test]
+    fn test_enable_srq_encoding() {
+        let bytes = encode_enable_srq(7, true, b"abc");
+        let mut reader = XdrReader::new(&bytes);
+        assert_eq!(reader.i32().unwrap(), 7);
+        assert!(reader.bool().unwrap());
+        assert_eq!(reader.opaque().unwrap(), b"abc");
+        assert_eq!(reader.remaining(), 0);
+
+        // Disabling with an empty handle still carries the two length words.
+        let bytes = encode_enable_srq(7, false, b"");
+        let mut reader = XdrReader::new(&bytes);
+        assert_eq!(reader.i32().unwrap(), 7);
+        assert!(!reader.bool().unwrap());
+        assert_eq!(reader.opaque().unwrap(), b"");
+        assert_eq!(reader.remaining(), 0);
+    }
+
+    #[test]
+    fn test_parse_interrupt_call() {
+        let call = parse_interrupt_call(&intr_call_body(0x1234, b"link-1")).unwrap();
+        assert_eq!(
+            call,
+            InterruptCall {
+                xid: 0x1234,
+                prog: DEVICE_INTR,
+                vers: DEVICE_INTR_VERSION,
+                proc: PROC_DEVICE_INTR_SRQ,
+                handle: b"link-1".to_vec(),
+            }
+        );
+
+        // A REPLY (message type 1) is not a valid interrupt.
+        let mut reply_body = intr_call_body(1, b"x");
+        reply_body[4..8].copy_from_slice(&1u32.to_be_bytes());
+        assert!(parse_interrupt_call(&reply_body).is_err());
+        // Nor is a truncated body.
+        assert!(parse_interrupt_call(&intr_call_body(1, b"x")[..20]).is_err());
+    }
+
+    #[test]
+    fn test_interrupt_channel_receives_srqs_on_one_connection() {
+        let mut channel = InterruptChannel::bind(b"link-1".to_vec()).unwrap();
+        let port = channel.port().unwrap();
+        let sender = std::thread::spawn(move || send_intrs(port, b"link-1", 2));
+        // Two service requests arrive on the single interrupt connection.
+        assert!(channel.wait(Duration::from_secs(2)).unwrap());
+        assert!(channel.wait(Duration::from_secs(2)).unwrap());
+        sender.join().unwrap();
+    }
+
+    #[test]
+    fn test_interrupt_channel_times_out_without_connection() {
+        let mut channel = InterruptChannel::bind(b"x".to_vec()).unwrap();
+        let started = Instant::now();
+        assert!(!channel.wait(Duration::from_millis(50)).unwrap());
+        assert!(started.elapsed() >= Duration::from_millis(50));
+    }
+
+    #[test]
+    fn test_interrupt_channel_rejects_wrong_handle() {
+        let mut channel = InterruptChannel::bind(b"link-1".to_vec()).unwrap();
+        let port = channel.port().unwrap();
+        let sender = std::thread::spawn(move || send_intr(port, b"other"));
+        let error = channel
+            .wait(Duration::from_secs(2))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("does not match"), "{error}");
+        sender.join().unwrap();
+    }
+
+    /// Read one RPC record from a stream (test-side framing).
+    fn read_rpc_record(stream: &mut TcpStream) -> Result<Vec<u8>> {
+        let mut body = Vec::new();
+        loop {
+            let mut marker = [0u8; 4];
+            stream.read_exact(&mut marker)?;
+            let raw = u32::from_be_bytes(marker);
+            let len = (raw & 0x7FFF_FFFF) as usize;
+            let start = body.len();
+            body.resize(start + len, 0);
+            stream.read_exact(&mut body[start..])?;
+            if raw & 0x8000_0000 != 0 {
+                return Ok(body);
+            }
+        }
+    }
+
+    /// A fake VXI-11 instrument: answers the core-channel calls used by the
+    /// SRQ flow and connects back to the advertised interrupt port.
+    ///
+    /// Returns the core port and the procedures it saw, in order.
+    fn spawn_fake_core() -> (u16, std::thread::JoinHandle<Vec<u32>>) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut procedures = Vec::new();
+            while let Ok(body) = read_rpc_record(&mut stream) {
+                let mut reader = XdrReader::new(&body);
+                let xid = reader.u32().unwrap();
+                assert_eq!(reader.u32().unwrap(), rpc::RPC_CALL);
+                assert_eq!(reader.u32().unwrap(), rpc::RPC_VERSION);
+                let prog = reader.u32().unwrap();
+                assert_eq!(prog, DEVICE_CORE);
+                let _vers = reader.u32().unwrap();
+                let proc = reader.u32().unwrap();
+                reader.skip_auth().unwrap();
+                reader.skip_auth().unwrap();
+                procedures.push(proc);
+
+                let result = match proc {
+                    PROC_CREATE_LINK => {
+                        let _client = reader.i32().unwrap();
+                        let _lock = reader.bool().unwrap();
+                        let _lock_timeout = reader.u32().unwrap();
+                        let _device = reader.string().unwrap();
+                        let mut x = Xdr::new();
+                        x.i32(0); // error
+                        x.i32(7); // lid
+                        x.u32(0); // abort port
+                        x.u32(0); // max receive size
+                        x.into_bytes()
+                    }
+                    PROC_CREATE_INTR_CHAN => {
+                        let host_addr = reader.u32().unwrap();
+                        let host_port = reader.u32().unwrap();
+                        assert_eq!(host_addr, u32::from(Ipv4Addr::LOCALHOST));
+                        assert_eq!(reader.u32().unwrap(), DEVICE_INTR);
+                        assert_eq!(reader.u32().unwrap(), DEVICE_INTR_VERSION);
+                        assert_eq!(reader.u32().unwrap(), ADDR_FAMILY_TCP);
+                        // Connect back and deliver one service request.
+                        let mut back =
+                            TcpStream::connect((Ipv4Addr::LOCALHOST, host_port as u16)).unwrap();
+                        back.write_all(&intr_call(42, b"link-1")).unwrap();
+                        let mut x = Xdr::new();
+                        x.i32(0); // error
+                        x.into_bytes()
+                    }
+                    PROC_DEVICE_ENABLE_SRQ => {
+                        assert_eq!(reader.i32().unwrap(), 7);
+                        let _enable = reader.bool().unwrap();
+                        let _handle = reader.opaque().unwrap();
+                        let mut x = Xdr::new();
+                        x.i32(0); // error
+                        x.into_bytes()
+                    }
+                    PROC_DESTROY_INTR_CHAN => {
+                        let mut x = Xdr::new();
+                        x.i32(0);
+                        x.into_bytes()
+                    }
+                    PROC_DESTROY_LINK => {
+                        let mut x = Xdr::new();
+                        x.i32(0);
+                        x.into_bytes()
+                    }
+                    other => panic!("unexpected procedure {other}"),
+                };
+
+                // ONC RPC accepted reply: xid, REPLY, MSG_ACCEPTED, AUTH_NULL
+                // verifier, SUCCESS, then the procedure's result.
+                let mut reply = Xdr::new();
+                reply.u32(xid);
+                reply.u32(1); // REPLY
+                reply.u32(0); // MSG_ACCEPTED
+                reply.u32(0); // verifier flavor
+                reply.u32(0); // verifier length
+                reply.u32(0); // SUCCESS
+                reply.raw(&result);
+                let body = reply.into_bytes();
+                let mut record = Vec::new();
+                record.extend_from_slice(&((body.len() as u32) | 0x8000_0000).to_be_bytes());
+                record.extend_from_slice(&body);
+                stream.write_all(&record).unwrap();
+            }
+            procedures
+        });
+        (port, handle)
+    }
+
+    #[test]
+    fn test_subscribe_wait_unsubscribe_round_trip() {
+        let (port, server) = spawn_fake_core();
+        let target = Target::new(IpAddr::V4(Ipv4Addr::LOCALHOST), Transport::Vxi11)
+            .with_port(port)
+            .with_timeout(Duration::from_secs(2));
+        let mut transport = Vxi11Transport::connect(&target).unwrap();
+        transport.subscribe_srq(b"link-1").unwrap();
+        assert!(transport.wait_srq(Duration::from_secs(2)).unwrap());
+        transport.unsubscribe_srq().unwrap();
+        drop(transport);
+
+        let procedures = server.join().unwrap();
+        assert_eq!(
+            procedures,
+            vec![
+                PROC_CREATE_LINK,
+                PROC_CREATE_INTR_CHAN,
+                PROC_DEVICE_ENABLE_SRQ,
+                PROC_DEVICE_ENABLE_SRQ,
+                PROC_DESTROY_INTR_CHAN,
+                PROC_DESTROY_LINK,
+            ]
+        );
+    }
+
+    #[test]
+    fn test_wait_srq_requires_subscription() {
+        // The error path does not need a live instrument: the check happens
+        // before any RPC.
+        let (port, server) = spawn_fake_core();
+        let target = Target::new(IpAddr::V4(Ipv4Addr::LOCALHOST), Transport::Vxi11)
+            .with_port(port)
+            .with_timeout(Duration::from_secs(2));
+        let mut transport = Vxi11Transport::connect(&target).unwrap();
+        let error = transport
+            .wait_srq(Duration::from_millis(10))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("not subscribed"), "{error}");
+        // No enable/destroy traffic was sent; only the link exists.
+        drop(transport);
+        assert_eq!(
+            server.join().unwrap(),
+            vec![PROC_CREATE_LINK, PROC_DESTROY_LINK]
+        );
     }
 }

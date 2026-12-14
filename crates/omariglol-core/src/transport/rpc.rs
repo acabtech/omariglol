@@ -234,6 +234,12 @@ impl RpcClient {
         self.recv_reply(xid)
     }
 
+    /// The local address of this connection (the client's side), used when a
+    /// service has to be told where to call back.
+    pub fn local_addr(&self) -> Result<SocketAddr> {
+        Ok(self.stream.local_addr()?)
+    }
+
     fn send_call(
         &mut self,
         xid: u32,

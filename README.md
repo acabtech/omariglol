@@ -234,7 +234,7 @@ the `daq` driver kind in `riglol usb list`.
 - **0.3.0** — scripting depth: the saved snippet library (CLI and desktop) and
   the headless daemon that shares instrument connections have landed; the
   desktop daemon surface remains.
-- **Later** — a broader instrument profile database and LXI event/`*SRQ`
+- **Later** — a broader instrument profile database and LXI event
   subscription.
 
 ## License

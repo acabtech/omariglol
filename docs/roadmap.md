@@ -127,7 +127,9 @@ Python scripting plus Omarchy integration.
 - [x] Live charts in the Script mode (line, scatter, gauge)
 - [x] Multi-instrument scripts
 - [x] CSV logging
-- [ ] Script library with saved snippets
+- [x] Script library with saved snippets (core `SnippetLibrary` +
+      `riglol snippet list|add|show|edit|remove|run`)
+- [ ] Script library in the desktop Script mode
 - [ ] Headless daemon mode so scripts can share one instrument connection
 
 ## Later

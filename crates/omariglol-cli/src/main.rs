@@ -8,7 +8,7 @@
 //! `run` are all wired: the first four to `omariglol-core`, and `run` to the
 //! embedded Python engine in `omariglol-script` (M9).
 
-use std::io::{BufRead, IsTerminal, Write};
+use std::io::{BufRead, IsTerminal, Read, Write};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -26,6 +26,7 @@ use omariglol_core::driver::InstrumentDriver;
 use omariglol_core::measure;
 use omariglol_core::netconfig;
 use omariglol_core::screenshot;
+use omariglol_core::snippets::SnippetLibrary;
 use omariglol_core::transport::{self, Session, parse_address, to_hex};
 use omariglol_core::workspace::{InstrumentUpdate, Workspace, WorkspaceId, WorkspaceManager};
 use omariglol_script::{ScriptEngine, ScriptEvent, ScriptOptions};
@@ -87,6 +88,9 @@ pub enum Command {
 
     /// Run a Python measurement script.
     Run(RunArgs),
+
+    /// Save, inspect and run reusable Python snippets.
+    Snippet(SnippetArgs),
 
     /// Show the driver (command surface) for an instrument.
     Driver(DriverArgs),
@@ -591,6 +595,97 @@ pub struct RunArgs {
     pub args: Vec<String>,
 }
 
+#[derive(Debug, Args)]
+pub struct SnippetArgs {
+    #[command(subcommand)]
+    pub command: SnippetCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SnippetCommand {
+    /// List saved snippets.
+    List {
+        /// Emit JSON instead of a table.
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Save a new snippet.
+    Add {
+        /// Unique snippet name.
+        #[arg(value_name = "NAME")]
+        name: String,
+
+        /// One-line description.
+        #[arg(long)]
+        description: Option<String>,
+
+        /// The Python source, inline.
+        #[arg(long, conflicts_with = "file")]
+        code: Option<String>,
+
+        /// Read the Python source from a file.
+        #[arg(long, value_name = "FILE", conflicts_with = "code")]
+        file: Option<PathBuf>,
+    },
+
+    /// Show a snippet's source.
+    Show {
+        /// Snippet name or id.
+        #[arg(value_name = "NAME")]
+        name: String,
+
+        /// Emit JSON instead of the source alone.
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Change a snippet's code, description or name.
+    Edit {
+        /// Snippet name or id.
+        #[arg(value_name = "NAME")]
+        name: String,
+
+        /// New unique name.
+        #[arg(long)]
+        rename: Option<String>,
+
+        /// New description (an empty value clears it).
+        #[arg(long)]
+        description: Option<String>,
+
+        /// The new Python source, inline.
+        #[arg(long, conflicts_with = "file")]
+        code: Option<String>,
+
+        /// Read the new Python source from a file.
+        #[arg(long, value_name = "FILE", conflicts_with = "code")]
+        file: Option<PathBuf>,
+    },
+
+    /// Delete a snippet.
+    Remove {
+        /// Snippet name or id.
+        #[arg(value_name = "NAME")]
+        name: String,
+
+        /// Do not ask for confirmation.
+        #[arg(long)]
+        yes: bool,
+    },
+
+    /// Run a saved snippet as a Python script.
+    Run {
+        /// Snippet name or id.
+        #[arg(value_name = "NAME")]
+        name: String,
+
+        /// Arguments passed through to the script as sys.argv.
+        #[arg(value_name = "ARGS", trailing_var_arg = true)]
+        args: Vec<String>,
+    },
+}
+
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     VERBOSITY.store(cli.verbose, Ordering::Relaxed);
@@ -601,6 +696,7 @@ fn main() -> anyhow::Result<()> {
         Command::Capture(args) => cmd_capture(args),
         Command::Benchmark(args) => cmd_benchmark(args),
         Command::Run(args) => cmd_run(args),
+        Command::Snippet(args) => cmd_snippet(args),
         Command::Driver(args) => cmd_driver(args),
         Command::Workspace(args) => cmd_workspace(args),
         Command::Measure(args) => cmd_measure(args),
@@ -1258,14 +1354,20 @@ fn cmd_usb(args: UsbArgs) -> anyhow::Result<()> {
 // ---------------------------------------------------------------------------
 
 fn cmd_run(args: RunArgs) -> anyhow::Result<()> {
+    run_script(&args.script, &args.args)
+}
+
+/// Run a Python script file with the embedded engine, snapshotting the
+/// instruments afterwards and mirroring a non-zero `sys.exit()` code.
+fn run_script(script: &Path, args: &[String]) -> anyhow::Result<()> {
     let mut engine = ScriptEngine::new()?;
     let options = ScriptOptions {
-        args: args.args.clone(),
+        args: args.to_vec(),
         ..Default::default()
     };
 
-    vlog!(1, "running {}", args.script.display());
-    let result = engine.run_file(&args.script, &options, |event| match event {
+    vlog!(1, "running {}", script.display());
+    let result = engine.run_file(script, &options, |event| match event {
         ScriptEvent::Stdout { text } => {
             print!("{text}");
             let _ = std::io::stdout().flush();
@@ -1286,12 +1388,153 @@ fn cmd_run(args: RunArgs) -> anyhow::Result<()> {
 
     // The script branch of the panel trigger still snapshots the instruments;
     // the captures are grouped under the script's name for easy comparison.
-    snapshot_after_script(&args.script);
+    snapshot_after_script(script);
 
     // Mirror CPython: a non-zero `sys.exit()` code becomes the process status.
     if let Some(code) = result.exit_code {
         if code != 0 {
             std::process::exit(code);
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// snippet
+// ---------------------------------------------------------------------------
+
+/// The snippet library root: `~/.config/omariglol/snippets`.
+fn snippet_dir() -> PathBuf {
+    if let Ok(home) = std::env::var("HOME") {
+        return PathBuf::from(home).join(".config/omariglol/snippets");
+    }
+    PathBuf::from("omariglol-snippets")
+}
+
+fn load_snippet_library() -> anyhow::Result<SnippetLibrary> {
+    let mut library = SnippetLibrary::with_dir(snippet_dir());
+    library.load_all()?;
+    Ok(library)
+}
+
+/// Snippet source from `--code`, a `--file`, or stdin.
+fn snippet_code(code: Option<String>, file: Option<&Path>) -> anyhow::Result<String> {
+    if let Some(code) = code {
+        return Ok(code);
+    }
+    if let Some(file) = file {
+        return Ok(std::fs::read_to_string(file)?);
+    }
+    let mut text = String::new();
+    std::io::stdin().read_to_string(&mut text)?;
+    Ok(text)
+}
+
+fn cmd_snippet(args: SnippetArgs) -> anyhow::Result<()> {
+    let mut library = load_snippet_library()?;
+    match args.command {
+        SnippetCommand::List { json } => {
+            if json {
+                println!("{}", serde_json::to_string_pretty(library.list())?);
+                return Ok(());
+            }
+            if library.list().is_empty() {
+                println!("no snippets saved in {}", snippet_dir().display());
+                return Ok(());
+            }
+            println!("{:<28} {:<24} {:>6} DESCRIPTION", "ID", "NAME", "LINES");
+            for snippet in library.list() {
+                println!(
+                    "{:<28} {:<24} {:>6} {}",
+                    snippet.id,
+                    snippet.name,
+                    snippet.code.lines().count(),
+                    snippet.description.as_deref().unwrap_or(""),
+                );
+            }
+        }
+        SnippetCommand::Add {
+            name,
+            description,
+            code,
+            file,
+        } => {
+            let code = snippet_code(code, file.as_deref())?;
+            let id = library.add(name.clone(), code)?;
+            if let Some(description) = description {
+                library.set_description(&id, Some(description))?;
+            }
+            println!("saved snippet '{name}' ({id})");
+        }
+        SnippetCommand::Show { name, json } => {
+            let snippet = library
+                .get(&name)
+                .ok_or_else(|| anyhow::anyhow!("no snippet '{name}'"))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(snippet)?);
+            } else {
+                print!("{}", snippet.code);
+                if !snippet.code.ends_with('\n') {
+                    println!();
+                }
+            }
+        }
+        SnippetCommand::Edit {
+            name,
+            rename,
+            description,
+            code,
+            file,
+        } => {
+            // Resolve the id first: a rename would make the old name stale.
+            let id = library
+                .get(&name)
+                .ok_or_else(|| anyhow::anyhow!("no snippet '{name}'"))?
+                .id
+                .clone();
+            let new_code = if code.is_some() || file.is_some() {
+                Some(snippet_code(code, file.as_deref())?)
+            } else {
+                None
+            };
+            if let Some(rename) = rename {
+                library.rename(&id, rename)?;
+            }
+            if let Some(description) = description {
+                library.set_description(&id, Some(description))?;
+            }
+            if let Some(new_code) = new_code {
+                library.update_code(&id, new_code)?;
+            }
+            println!("updated snippet '{name}'");
+        }
+        SnippetCommand::Remove { name, yes } => {
+            let label = library
+                .get(&name)
+                .ok_or_else(|| anyhow::anyhow!("no snippet '{name}'"))?
+                .name
+                .clone();
+            confirm_destructive(&format!("remove snippet '{label}'"), yes)?;
+            library.remove(&name)?;
+            println!("removed snippet '{label}'");
+        }
+        SnippetCommand::Run { name, args } => {
+            let snippet = library
+                .get(&name)
+                .ok_or_else(|| anyhow::anyhow!("no snippet '{name}'"))?;
+            let code = snippet.code.clone();
+            let label = snippet.name.clone();
+            let unique = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0);
+            let path = std::env::temp_dir()
+                .join(format!("riglol-snippet-{}-{unique}.py", std::process::id()));
+            std::fs::write(&path, code)?;
+            vlog!(1, "running snippet '{}' as {}", label, path.display());
+            let result = run_script(&path, &args);
+            let _ = std::fs::remove_file(&path);
+            result?;
         }
     }
     Ok(())

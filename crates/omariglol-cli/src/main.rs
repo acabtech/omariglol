@@ -1517,12 +1517,33 @@ fn resolve_workspace_id(
     dir: &Path,
 ) -> anyhow::Result<WorkspaceId> {
     match name {
-        Some(name) => manager
-            .list()
-            .iter()
-            .find(|workspace| workspace.name == name || workspace.id.as_str() == name)
-            .map(|workspace| workspace.id.clone())
-            .ok_or_else(|| anyhow::anyhow!("no workspace '{name}' in {}", dir.display())),
+        Some(name) => {
+            let matches: Vec<&Workspace> = manager
+                .list()
+                .iter()
+                .filter(|workspace| workspace.name == name || workspace.id.as_str() == name)
+                .collect();
+            match matches.as_slice() {
+                [] => Err(anyhow::anyhow!(
+                    "no workspace '{name}' in {}",
+                    dir.display()
+                )),
+                [workspace] => Ok(workspace.id.clone()),
+                // Two workspaces may share a display name; picking the first
+                // would silently operate on the wrong one.
+                many => {
+                    let ids: Vec<String> = many
+                        .iter()
+                        .map(|workspace| workspace.id.to_string())
+                        .collect();
+                    Err(anyhow::anyhow!(
+                        "workspace name '{name}' is ambiguous ({} matches); use one of the ids: {}",
+                        many.len(),
+                        ids.join(", ")
+                    ))
+                }
+            }
+        }
         None => manager.active_id().cloned().ok_or_else(|| {
             anyhow::anyhow!(
                 "no active workspace in {}; create one with `riglol workspace create <name>`",
@@ -1776,6 +1797,17 @@ fn cmd_workspace(args: WorkspaceArgs) -> anyhow::Result<()> {
         }
         WorkspaceCommand::Rename { name, new_name } => {
             let id = resolve_workspace_id(&manager, Some(&name), &dir)?;
+            let new_name = new_name.trim().to_string();
+            if new_name.is_empty() {
+                anyhow::bail!("workspace name cannot be empty");
+            }
+            if manager
+                .list()
+                .iter()
+                .any(|workspace| workspace.id != id && workspace.name == new_name)
+            {
+                anyhow::bail!("a workspace named '{new_name}' already exists");
+            }
             let target = manager.get_mut(&id).expect("resolved above");
             let old_name = target.name.clone();
             target.name = new_name.clone();

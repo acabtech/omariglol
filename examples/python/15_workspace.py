@@ -18,7 +18,7 @@ print(scope.query("*IDN?"))
 with ws.run("frequency-check") as run:
     scope.write(":MEAS:SOUR CHAN1")
     scope.write(":RUN")
-    run.wait(scope, "*OPC?")
+    run.wait("*OPC?", scope)
     freq = float(scope.query(":MEAS:FREQ?"))
     run.record(frequency=freq)
     print(f"frequency: {freq:.3f} Hz")

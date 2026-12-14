@@ -30,6 +30,16 @@ semantic versioning.
 - Re-keying an instrument now merges preset commands that already targeted the
   new id instead of overwriting them.
 - The Omarchy documentation no longer claims Detect adds what it finds.
+- `riglol workspace` no longer silently picks the first of two workspaces that
+  share a name; the ambiguous case reports the matching ids. Renaming to an
+  empty or already-used name is rejected, in the CLI and the desktop alike, and
+  a failed create or rename keeps the typed name instead of clearing it.
+- The Omarchy panel shows a script's stderr line on failure instead of only its
+  exit code, and a successful per-instrument measure clears an earlier error.
+- The Python example and module docs call `run.wait("*OPC?", scope)` in the
+  order the API actually accepts.
+- The roadmap no longer has two `0.1.7` sections; waveform capture is listed
+  under `0.1.6`, where it shipped.
 
 ## [0.2.1] — 2026-12-13
 

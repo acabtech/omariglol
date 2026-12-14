@@ -16,7 +16,7 @@
 //!
 //! with ws.run("frequency-sweep") as run:
 //!     scope.write(":RUN")
-//!     run.wait(scope, "*OPC?")
+//!     run.wait("*OPC?", scope)
 //!     run.record(freq=freq)
 //! ```
 //!

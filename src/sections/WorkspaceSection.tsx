@@ -107,15 +107,13 @@ export default function WorkspaceSection() {
   const onCreate = useCallback(async () => {
     const name = newName.trim();
     if (!name) return;
-    await createWorkspace(name);
-    setNewName("");
+    if (await createWorkspace(name)) setNewName("");
   }, [createWorkspace, newName]);
 
   const onRename = useCallback(async () => {
     const name = renameName.trim();
     if (!workspace || !name) return;
-    await renameWorkspace(workspace.id, name);
-    setRenameName("");
+    if (await renameWorkspace(workspace.id, name)) setRenameName("");
   }, [workspace, renameName, renameWorkspace]);
 
   const onSave = useCallback(async () => {

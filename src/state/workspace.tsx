@@ -55,12 +55,12 @@ interface WorkspaceContextValue {
   clearError: () => void;
   /** Reload the active workspace and the workspace list. */
   refresh: () => Promise<void>;
-  /** Create a workspace and make it active. */
-  createWorkspace: (name: string) => Promise<void>;
+  /** Create a workspace and make it active. Returns false on failure. */
+  createWorkspace: (name: string) => Promise<boolean>;
   /** Open a workspace by id. */
   openWorkspace: (id: string) => Promise<void>;
-  /** Rename a workspace. */
-  renameWorkspace: (id: string, name: string) => Promise<void>;
+  /** Rename a workspace. Returns false on failure. */
+  renameWorkspace: (id: string, name: string) => Promise<boolean>;
   /** Persist the active workspace to disk. */
   saveWorkspace: () => Promise<void>;
   /** Delete a workspace by id. */
@@ -219,8 +219,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         setWorkspace(view);
         setSelectedId(null);
         setWorkspaces(await api.workspaceList());
+        return true;
       } catch (err) {
         setError(toCommandError(err));
+        return false;
       } finally {
         setLoading(false);
       }
@@ -259,8 +261,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       const view = await api.workspaceRename(id, name);
       setWorkspace(view);
       setWorkspaces(await api.workspaceList());
+      return true;
     } catch (err) {
       setError(toCommandError(err));
+      return false;
     }
   }, []);
 

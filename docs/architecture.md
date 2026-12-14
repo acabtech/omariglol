@@ -115,7 +115,7 @@ with connect("192.168.1.50") as inst:
 A `clap`-derived binary. Subcommands mirror `lxi` so muscle memory transfers:
 
 ```
-riglol discover [--mdns] [--no-scan] [--no-usb] [--timeout N] [--json] [--add]
+riglol discover [--mdns] [--no-scan] [--no-usb] [--host ADDR]... [--ttl N] [--no-incremental] [--timeout N] [--json] [--add]
 riglol scpi [--raw|--usb] [--port N] [--hex] <address> [command...]
 riglol screenshot [--raw|--vxi11|--usb] [--command CMD] <address> <file>
 riglol capture [--raw|--usb] [--source S] [--mode M] [--data-format F] <address> <file>

@@ -307,6 +307,7 @@ Panel {
     var id = String(instrumentId || "")
     if (!id) return
     root.pendingRemoveId = ""
+    root.lastError = ""
     root.measuringId = id
     root.measuringInstrumentId = id
     measureOneProc.running = true
@@ -381,7 +382,9 @@ Panel {
       waitForEnd: true
       onStreamFinished: {
         root.measuringId = ""
-        var merged = Model.mergeReport(root.report, Model.parseReport(text))
+        var fresh = Model.parseReport(text)
+        if (fresh) root.lastError = ""
+        var merged = Model.mergeReport(root.report, fresh)
         if (merged !== root.report) root.report = merged
       }
     }
@@ -528,12 +531,23 @@ Panel {
       waitForEnd: true
       onStreamFinished: {
         root.runningScript = false
-        root.scriptStatus = Model.firstLine(text) || "done"
+        if (text.trim() !== "") root.scriptStatus = Model.firstLine(text)
       }
+    }
+    stderr: StdioCollector {
+      id: scriptStderr
+      waitForEnd: true
     }
     onExited: function(code) {
       root.runningScript = false
-      if (code !== 0) root.scriptStatus = "script exited " + code
+      if (code === 0) {
+        if (root.scriptStatus === "") root.scriptStatus = "done"
+      } else {
+        // The Python traceback goes to stderr; show its first line instead of
+        // only the exit code.
+        root.scriptStatus = Model.firstLine(scriptStderr.text)
+          || ("script exited " + code)
+      }
     }
   }
 

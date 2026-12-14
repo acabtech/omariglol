@@ -735,6 +735,16 @@ pub async fn workspace_rename(
     }
     let workspace_id = WorkspaceId(id);
     let mut manager = state.manager.lock().unwrap();
+    if manager
+        .list()
+        .iter()
+        .any(|workspace| workspace.id != workspace_id && workspace.name == name)
+    {
+        return Err(CommandError::new(
+            "invalid",
+            format!("a workspace named '{name}' already exists"),
+        ));
+    }
     {
         let workspace = manager.get_mut(&workspace_id).ok_or_else(no_workspace)?;
         workspace.name = name;

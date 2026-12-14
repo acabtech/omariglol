@@ -27,13 +27,16 @@ fn workspace_dir() -> PathBuf {
 
 /// Build and run the desktop application.
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         // The workspace manager, the live connections and the embedded Python
         // engine, shared by every command. Cloning the state is cheap, so
         // background tasks get a copy.
-        .manage(commands::WorkspaceState::with_dir(workspace_dir()))
+        .manage(commands::WorkspaceState::with_dir(workspace_dir()));
+    #[cfg(unix)]
+    let builder = builder.manage(commands::DaemonSupervisor::default());
+    builder
         .invoke_handler(tauri::generate_handler![
             // Version and theme.
             commands::version,
@@ -93,6 +96,19 @@ pub fn run() {
             // Digital capture (Omawave).
             commands::capture_render_file,
             commands::waveform_render_file,
+            // The shared instrument daemon.
+            #[cfg(unix)]
+            commands::daemon_start,
+            #[cfg(unix)]
+            commands::daemon_stop,
+            #[cfg(unix)]
+            commands::daemon_status,
+            #[cfg(unix)]
+            commands::daemon_sessions,
+            #[cfg(unix)]
+            commands::daemon_scpi,
+            #[cfg(unix)]
+            commands::daemon_close,
         ])
         .run(tauri::generate_context!())
         .expect("error while running omariglol");

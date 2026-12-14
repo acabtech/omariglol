@@ -17,6 +17,7 @@ import { CommandPalette } from "@/components/CommandPalette";
 import BenchmarkSection from "@/sections/BenchmarkSection";
 import DiscoverySection from "@/sections/DiscoverySection";
 import InstrumentSection from "@/sections/InstrumentSection";
+import DaemonSection from "@/sections/DaemonSection";
 import OmawaveSection from "@/sections/OmawaveSection";
 import ScreenshotSection from "@/sections/ScreenshotSection";
 import ScpiSection from "@/sections/ScpiSection";
@@ -513,6 +514,7 @@ function Shell() {
           <h2 className="group-title" id="group-automate">Automate</h2>
           <div className="task-stack">
             <ScriptSection onGoToTopology={goToTopology} />
+            <DaemonSection />
           </div>
         </section>
       </main>

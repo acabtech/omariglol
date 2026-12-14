@@ -8,6 +8,11 @@ semantic versioning.
 
 ### Added
 
+- **Desktop daemon panel.** The app can start and stop its own daemon
+  (`DaemonSupervisor` in Tauri state), list the sessions it shares, close one,
+  and send SCPI through `DaemonClient` with a transport and timeout. The panel
+  shows the socket while running and defaults to
+  `$XDG_RUNTIME_DIR/riglol.sock`.
 - **Live waveform streaming in Omawave.** `DigitalRenderBuilder` maps samples
   onto a fixed column grid from the expected capture length and hands out
   completed columns in order as `RenderBlock`s; `CaptureSession::pump_block`

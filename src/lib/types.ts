@@ -346,6 +346,20 @@ export interface AnalogRender {
   traces: AnalogRenderTrace[];
 }
 
+/** A session held open by the daemon. */
+export interface DaemonSession {
+  address: string;
+  description: string;
+}
+
+/** The result of one daemon SCPI exchange. */
+export interface DaemonScpiReply {
+  /** Trimmed text response for a query, null for a write. */
+  response: string | null;
+  /** True when the response was not UTF-8 and `response` is hex. */
+  hex: boolean;
+}
+
 /**
  * The workbench panels, in navigation order.
  *
@@ -374,6 +388,7 @@ export const PANELS: ReadonlyArray<PanelMeta> = [
   { id: "benchmark", label: "Benchmark" },
   { id: "timeline", label: "Timeline" },
   { id: "omawave", label: "Omawave" },
+  { id: "daemon", label: "Daemon" },
   { id: "script", label: "Script" },
 ];
 

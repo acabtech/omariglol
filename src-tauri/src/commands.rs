@@ -2228,6 +2228,218 @@ pub fn target_from_request(request: &ConnectRequest) -> omariglol_core::Result<T
     Ok(target)
 }
 
+// ---------------------------------------------------------------------------
+// Daemon
+// ---------------------------------------------------------------------------
+
+/// A daemon started from the desktop app.
+#[cfg(unix)]
+struct RunningDaemon {
+    socket: std::path::PathBuf,
+    handle: std::thread::JoinHandle<()>,
+}
+
+/// Owns the optional in-app daemon so the UI can start and stop it.
+#[cfg(unix)]
+#[derive(Default)]
+pub struct DaemonSupervisor {
+    running: Mutex<Option<RunningDaemon>>,
+}
+
+#[cfg(unix)]
+impl DaemonSupervisor {
+    /// Start the daemon on `socket` (or the default path), returning where it
+    /// listens. Idempotent while it is already running.
+    pub fn start(
+        &self,
+        socket: Option<std::path::PathBuf>,
+    ) -> CommandResult<std::path::PathBuf> {
+        let mut guard = self.running.lock().unwrap();
+        if let Some(running) = guard.as_ref() {
+            return Ok(running.socket.clone());
+        }
+        let socket = socket
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or_else(omariglol_core::daemon::default_socket_path);
+        let daemon = omariglol_core::Daemon::bind(
+            &socket,
+            Box::new(omariglol_core::InstrumentOpener),
+        )?;
+        let handle = std::thread::spawn(move || {
+            let _ = daemon.run();
+        });
+        *guard = Some(RunningDaemon {
+            socket: socket.clone(),
+            handle,
+        });
+        Ok(socket)
+    }
+
+    /// Ask the daemon to stop and join its thread.
+    pub fn stop(&self) -> CommandResult<()> {
+        let mut guard = self.running.lock().unwrap();
+        let Some(running) = guard.take() else {
+            return Ok(());
+        };
+        if let Ok(mut client) = omariglol_core::DaemonClient::connect(&running.socket) {
+            let _ = client.shutdown();
+        }
+        let _ = running.handle.join();
+        Ok(())
+    }
+
+    /// The socket of the running daemon, if any.
+    pub fn status(&self) -> Option<std::path::PathBuf> {
+        self.running
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|running| running.socket.clone())
+    }
+}
+
+/// Resolve an optional socket argument to a path.
+#[cfg(unix)]
+fn daemon_socket(socket: Option<String>) -> std::path::PathBuf {
+    socket
+        .map(std::path::PathBuf::from)
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(omariglol_core::daemon::default_socket_path)
+}
+
+/// Whether a SCPI line is a query, using the same header rule as the CLI: the
+/// `?` belongs to the command header, not the end of the line.
+fn command_is_query(command: &str) -> bool {
+    command.split(';').any(|part| {
+        part.split_whitespace()
+            .next()
+            .is_some_and(|header| header.contains('?'))
+    })
+}
+
+/// Compact hex for a non-UTF-8 response.
+fn hex_encode(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+/// Start the in-app daemon (or return the running one's socket).
+#[cfg(unix)]
+#[tauri::command]
+pub fn daemon_start(
+    state: State<'_, DaemonSupervisor>,
+    socket: Option<String>,
+) -> CommandResult<String> {
+    let socket = state.start(socket.map(std::path::PathBuf::from))?;
+    Ok(socket.display().to_string())
+}
+
+/// Stop the in-app daemon.
+#[cfg(unix)]
+#[tauri::command]
+pub fn daemon_stop(state: State<'_, DaemonSupervisor>) -> CommandResult<()> {
+    state.stop()
+}
+
+/// The running daemon's socket, or null.
+#[cfg(unix)]
+#[tauri::command]
+pub fn daemon_status(state: State<'_, DaemonSupervisor>) -> CommandResult<Option<String>> {
+    Ok(state.status().map(|socket| socket.display().to_string()))
+}
+
+/// The sessions a daemon holds open.
+#[cfg(unix)]
+#[tauri::command]
+pub fn daemon_sessions(
+    socket: Option<String>,
+) -> CommandResult<Vec<omariglol_core::daemon::SessionInfo>> {
+    let mut client = omariglol_core::DaemonClient::connect(daemon_socket(socket))?;
+    Ok(client.list()?)
+}
+
+/// One SCPI exchange through the daemon.
+#[cfg(unix)]
+#[derive(Debug, Deserialize)]
+pub struct DaemonScpiRequest {
+    /// Daemon socket; defaults to the standard path.
+    #[serde(default)]
+    pub socket: Option<String>,
+    /// Instrument address (opens or reuses the daemon's session).
+    pub address: String,
+    /// The SCPI command or query.
+    pub command: String,
+    /// `auto`, `vxi11`, `raw`, `hislip` or `usb`.
+    #[serde(default)]
+    pub transport: Option<String>,
+    /// Port override when opening the session.
+    #[serde(default)]
+    pub port: Option<u16>,
+    /// Session timeout in seconds.
+    #[serde(default = "default_daemon_timeout")]
+    pub timeout: f64,
+}
+
+/// Default session timeout for a daemon SCPI request.
+#[cfg(unix)]
+fn default_daemon_timeout() -> f64 {
+    3.0
+}
+
+/// The result of one daemon SCPI exchange.
+#[cfg(unix)]
+#[derive(Debug, Serialize)]
+pub struct DaemonScpiReply {
+    /// Trimmed text response for a query, null for a write.
+    pub response: Option<String>,
+    /// True when the response was not UTF-8 and `response` is hex.
+    pub hex: bool,
+}
+
+/// Open (or reuse) a session in the daemon and send one command.
+#[cfg(unix)]
+#[tauri::command]
+pub fn daemon_scpi(request: DaemonScpiRequest) -> CommandResult<DaemonScpiReply> {
+    let mut client = omariglol_core::DaemonClient::connect(daemon_socket(request.socket))?;
+    client.open(
+        &request.address,
+        request.transport.as_deref(),
+        request.port,
+        Duration::from_secs_f64(request.timeout.max(0.0)),
+    )?;
+    if command_is_query(&request.command) {
+        let bytes = client.query_raw(&request.address, &request.command)?;
+        Ok(match String::from_utf8(bytes) {
+            Ok(text) => DaemonScpiReply {
+                response: Some(text.trim().to_string()),
+                hex: false,
+            },
+            Err(error) => DaemonScpiReply {
+                response: Some(hex_encode(error.as_bytes())),
+                hex: true,
+            },
+        })
+    } else {
+        client.write(&request.address, &request.command)?;
+        Ok(DaemonScpiReply {
+            response: None,
+            hex: false,
+        })
+    }
+}
+
+/// Close one session in the daemon.
+#[cfg(unix)]
+#[tauri::command]
+pub fn daemon_close(socket: Option<String>, address: String) -> CommandResult<String> {
+    let mut client = omariglol_core::DaemonClient::connect(daemon_socket(socket))?;
+    Ok(client.close(&address)?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2391,5 +2603,43 @@ mod tests {
         assert_eq!(target.transport, Transport::Raw);
         assert_eq!(target.port, Some(5555));
         assert_eq!(target.timeout, Duration::from_secs(9));
+    }
+
+    #[test]
+    fn test_command_is_query() {
+        assert!(command_is_query("*IDN?"));
+        assert!(command_is_query(":MEAS:VPP? CHAN1"));
+        assert!(command_is_query(":RUN;:CHAN1:SCAL?"));
+        assert!(!command_is_query(":RUN"));
+        // The `?` belongs to the header, not a quoted parameter.
+        assert!(!command_is_query(":CHAN1:LABEL 'READY?'"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_daemon_supervisor_start_stop() {
+        let socket = std::env::temp_dir().join(format!(
+            "omariglol-desktop-daemon-{}-{}.sock",
+            std::process::id(),
+            now_millis()
+        ));
+        let _ = std::fs::remove_file(&socket);
+
+        let supervisor = DaemonSupervisor::default();
+        assert!(supervisor.status().is_none());
+        assert_eq!(supervisor.start(Some(socket.clone())).unwrap(), socket);
+        // Idempotent while it runs.
+        assert_eq!(supervisor.start(None).unwrap(), socket);
+        assert_eq!(supervisor.status().as_deref(), Some(socket.as_path()));
+
+        // A client reaches the daemon on that socket.
+        let mut client = omariglol_core::DaemonClient::connect(&socket).unwrap();
+        assert!(client.list().unwrap().is_empty());
+
+        supervisor.stop().unwrap();
+        assert!(supervisor.status().is_none());
+        assert!(!socket.exists());
+        // Stopping twice is fine.
+        supervisor.stop().unwrap();
     }
 }

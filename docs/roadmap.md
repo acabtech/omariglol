@@ -135,6 +135,8 @@ Python scripting plus Omarchy integration.
       sharing sessions over a Unix socket (`Daemon`, `DaemonClient`)
 - [x] Python `connect()` routed through the daemon (`connect(..., daemon=path)`
       or `OMARIGLOL_DAEMON`)
+- [x] Desktop daemon panel: start/stop the in-app daemon, list shared
+      sessions, send SCPI through it
 
 ## Later
 

@@ -18,6 +18,8 @@ import type {
   CachedInstrument,
   CaptureProgress,
   CommandError,
+  DaemonScpiReply,
+  DaemonSession,
   Device,
   DigitalRender,
   DiscoveryEvent,
@@ -511,6 +513,52 @@ export function waveformRenderFile(
   request: AnalogFileRequest,
 ): Promise<AnalogRender> {
   return invoke<AnalogRender>("waveform_render_file", { request });
+}
+
+/* -------------------------------------------------------------------------
+ * Daemon
+ * ---------------------------------------------------------------------- */
+
+/** Start the in-app daemon (or return the running one's socket). */
+export function daemonStart(socket?: string): Promise<string> {
+  return invoke<string>("daemon_start", { socket: socket ?? null });
+}
+
+/** Stop the in-app daemon. */
+export function daemonStop(): Promise<void> {
+  return invoke<void>("daemon_stop");
+}
+
+/** The running daemon's socket, or null. */
+export function daemonStatus(): Promise<string | null> {
+  return invoke<string | null>("daemon_status");
+}
+
+/** The sessions the daemon holds open. */
+export function daemonSessions(socket?: string): Promise<DaemonSession[]> {
+  return invoke<DaemonSession[]>("daemon_sessions", { socket: socket ?? null });
+}
+
+/** One SCPI exchange through the daemon. */
+export interface DaemonScpiRequest {
+  socket?: string;
+  address: string;
+  command: string;
+  transport?: Transport;
+  port?: number;
+  timeout?: number;
+}
+
+/** Open (or reuse) a daemon session and send one command. */
+export function daemonScpi(
+  request: DaemonScpiRequest,
+): Promise<DaemonScpiReply> {
+  return invoke<DaemonScpiReply>("daemon_scpi", { request });
+}
+
+/** Close one session in the daemon. */
+export function daemonClose(address: string, socket?: string): Promise<string> {
+  return invoke<string>("daemon_close", { socket: socket ?? null, address });
 }
 
 /* -------------------------------------------------------------------------

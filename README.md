@@ -72,7 +72,10 @@ The CLI mirrors `lxi-tools`, with Python in place of Lua:
 | `riglol capture` | implemented | Full-memory waveform capture with DS1054Z RAW chunk stitching; writes NumPy `.npy` + JSON metadata, or CSV; `--usb`, `--raw`, `--source`, `--mode`, `--data-format` |
 | `riglol benchmark` | implemented | SCPI round-trip statistics, `--json`, `--usb` |
 | `riglol usb list` | implemented | Enumerate USB instruments and their USBTMC interface status |
+| `riglol usb watch` | implemented | Poll the bus and print hotplug events (`--interval-ms`, `--count`, `--json`) |
 | `riglol run` | implemented | Execute a Python measurement script |
+| `riglol snippet` | implemented | Saved snippet library: list, add, show, edit, remove and run |
+| `riglol daemon` | implemented | Share instrument connections over a Unix socket: `serve`, `scpi`, `list`, `close`, `stop` |
 | `riglol driver` | implemented | Show the named command surface for an instrument, including the NanoVNA-H USBFix profile |
 | `riglol workspace` | implemented | Full lifecycle: list, create, show, use, add, edit, remove, rename and delete saved workspaces (`--json` where useful) |
 | `riglol measure` | implemented | Measure every instrument in a workspace in parallel |
@@ -199,6 +202,24 @@ riglol usb watch --interval-ms 500      # print devices arriving and leaving
 ```
 
 See [`docs/usb-capture.md`](docs/usb-capture.md).
+
+## Sharing instruments with the daemon
+
+Opening a session per command is wasteful, and two USBTMC clients cannot both
+claim the same USB instrument. `riglol daemon` owns the sessions instead and
+hands them to any number of clients:
+
+```bash
+riglol daemon serve &                       # listens on $XDG_RUNTIME_DIR/riglol.sock
+riglol daemon scpi 192.168.1.50 '*IDN?'      # first use opens the session
+riglol daemon scpi 192.168.1.50 ':RUN'       # reuses the same connection
+riglol daemon list                          # what is open
+riglol daemon close 192.168.1.50
+riglol daemon stop
+```
+
+The wire protocol is newline-delimited JSON over a Unix socket, so a script in
+any language can drive it. See [`docs/daemon.md`](docs/daemon.md).
 
 ## Release notes
 

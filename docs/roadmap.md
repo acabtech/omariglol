@@ -130,7 +130,9 @@ Python scripting plus Omarchy integration.
 - [x] Script library with saved snippets (core `SnippetLibrary` +
       `riglol snippet list|add|show|edit|remove|run`)
 - [ ] Script library in the desktop Script mode
-- [ ] Headless daemon mode so scripts can share one instrument connection
+- [x] Headless daemon core and CLI: `riglol daemon serve|scpi|list|close|stop`
+      sharing sessions over a Unix socket (`Daemon`, `DaemonClient`)
+- [ ] Python `connect()` routed through the daemon
 
 ## Later
 

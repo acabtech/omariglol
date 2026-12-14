@@ -8,6 +8,12 @@ semantic versioning.
 
 ### Added
 
+- **Headless daemon.** `riglol daemon serve|scpi|list|close|stop` shares
+  instrument sessions across clients over a Unix socket
+  (`$XDG_RUNTIME_DIR/riglol.sock` by default). The core `Daemon`/`DaemonClient`
+  speak newline-delimited JSON, reuse an address's session instead of reopening
+  it, serialize traffic per session, replace stale sockets and refuse live
+  ones. The broker is unit-tested against a fake instrument backend.
 - **Script library.** `riglol snippet list|add|show|edit|remove|run` saves
   named Python snippets under `~/.config/omariglol/snippets` and runs them
   through the embedded engine. The core `SnippetLibrary` is the same store the

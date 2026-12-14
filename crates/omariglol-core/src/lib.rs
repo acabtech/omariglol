@@ -50,6 +50,8 @@ pub mod autoscale;
 pub mod benchmark;
 pub mod capture;
 pub mod connection;
+#[cfg(unix)]
+pub mod daemon;
 pub mod device;
 pub mod discovery;
 pub mod discovery_engine;
@@ -83,6 +85,11 @@ pub use capture::{CaptureMetadata, CaptureSource, CapturedSamples};
 // Multi-instrument platform entities (concepts.md §4).
 pub use autoscale::{AutoscaleReport, AutoscaleResult, autoscale_workspace};
 pub use connection::Connection;
+#[cfg(unix)]
+pub use daemon::{
+    Daemon, DaemonClient, DaemonSession, InstrumentOpener, Request, Response, SessionInfo,
+    SessionOpener, default_socket_path,
+};
 pub use driver::{
     InstrumentDriver, InstrumentType, USB_DEVICE_PROFILES, UsbDeviceProfile,
     instrument_type_for_usb, recognize_usb, usb_device_label,

@@ -106,6 +106,10 @@ pub enum Command {
 
     /// List and inspect instruments attached over USB.
     Usb(UsbArgs),
+
+    /// Run or talk to the headless daemon that shares instrument connections.
+    #[cfg(unix)]
+    Daemon(DaemonArgs),
 }
 
 #[derive(Debug, Args)]
@@ -702,6 +706,8 @@ fn main() -> anyhow::Result<()> {
         Command::Measure(args) => cmd_measure(args),
         Command::Autoscale(args) => cmd_autoscale(args),
         Command::Usb(args) => cmd_usb(args),
+        #[cfg(unix)]
+        Command::Daemon(args) => cmd_daemon(args),
     }
 }
 
@@ -1287,6 +1293,72 @@ fn print_benchmark_table(report: &BenchmarkReport) {
 // usb
 // ---------------------------------------------------------------------------
 
+#[cfg(unix)]
+#[derive(Debug, Args)]
+pub struct DaemonArgs {
+    /// Socket path (default: $XDG_RUNTIME_DIR/riglol.sock).
+    #[arg(long, global = true, value_name = "PATH")]
+    pub socket: Option<PathBuf>,
+
+    #[command(subcommand)]
+    pub command: DaemonCommand,
+}
+
+#[cfg(unix)]
+#[derive(Debug, Subcommand)]
+pub enum DaemonCommand {
+    /// Run the daemon in the foreground, sharing instrument connections.
+    Serve,
+
+    /// Send SCPI commands through a running daemon.
+    Scpi {
+        /// Instrument address, e.g. 192.168.1.50 or usb:0x1AB1:0x04CE.
+        #[arg(value_name = "ADDRESS")]
+        address: String,
+
+        /// SCPI commands to send. Omit to start an interactive session.
+        #[arg(value_name = "COMMAND", trailing_var_arg = true)]
+        commands: Vec<String>,
+
+        /// Open the address over the raw TCP socket.
+        #[arg(long)]
+        raw: bool,
+
+        /// Open the address over USBTMC.
+        #[arg(long, conflicts_with = "raw")]
+        usb: bool,
+
+        /// Override the port.
+        #[arg(long, value_name = "PORT")]
+        port: Option<u16>,
+
+        /// Socket timeout in seconds for a newly opened session.
+        #[arg(long, default_value_t = 3, value_name = "SECONDS")]
+        timeout: u64,
+
+        /// Print responses as hex.
+        #[arg(long)]
+        hex: bool,
+    },
+
+    /// List the instruments a running daemon holds open.
+    List {
+        /// Emit JSON instead of a table.
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Close one instrument in a running daemon.
+    Close {
+        /// The address the client opened it with.
+        #[arg(value_name = "ADDRESS")]
+        address: String,
+    },
+
+    /// Ask a running daemon to stop.
+    Stop,
+}
+
 /// List USB instruments, or watch the bus for hotplug events.
 fn cmd_usb(args: UsbArgs) -> anyhow::Result<()> {
     match args.command {
@@ -1345,6 +1417,124 @@ fn cmd_usb(args: UsbArgs) -> anyhow::Result<()> {
                 }
             }
         }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// daemon
+// ---------------------------------------------------------------------------
+
+#[cfg(unix)]
+fn cmd_daemon(args: DaemonArgs) -> anyhow::Result<()> {
+    use omariglol_core::daemon::{Daemon, DaemonClient, InstrumentOpener, default_socket_path};
+
+    let socket = args.socket.unwrap_or_else(default_socket_path);
+    match args.command {
+        DaemonCommand::Serve => {
+            let daemon = Daemon::bind(&socket, Box::new(InstrumentOpener))?;
+            println!("riglol daemon listening on {}", socket.display());
+            daemon.run()?;
+        }
+        DaemonCommand::Scpi {
+            address,
+            commands,
+            raw,
+            usb,
+            port,
+            timeout,
+            hex,
+        } => {
+            let mut client = DaemonClient::connect(&socket)?;
+            let transport = if usb {
+                Some("usb")
+            } else if raw {
+                Some("raw")
+            } else {
+                None
+            };
+            client.open(&address, transport, port, Duration::from_secs(timeout))?;
+            if commands.is_empty() {
+                daemon_interactive(&mut client, &address, hex)?;
+            } else {
+                for command in &commands {
+                    daemon_run_command(&mut client, &address, command, hex)?;
+                }
+            }
+        }
+        DaemonCommand::List { json } => {
+            let mut client = DaemonClient::connect(&socket)?;
+            let sessions = client.list()?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&sessions)?);
+            } else if sessions.is_empty() {
+                println!("no instruments open on {}", socket.display());
+            } else {
+                println!("{:<24} DESCRIPTION", "ADDRESS");
+                for session in sessions {
+                    println!("{:<24} {}", session.address, session.description);
+                }
+            }
+        }
+        DaemonCommand::Close { address } => {
+            let mut client = DaemonClient::connect(&socket)?;
+            println!("{}", client.close(&address)?);
+        }
+        DaemonCommand::Stop => {
+            let mut client = DaemonClient::connect(&socket)?;
+            client.shutdown()?;
+            println!("stopped daemon on {}", socket.display());
+        }
+    }
+    Ok(())
+}
+
+/// One SCPI command through the daemon: a query prints its response, a write
+/// prints nothing. Mirrors [`run_command`] for a daemon client.
+#[cfg(unix)]
+fn daemon_run_command(
+    client: &mut omariglol_core::DaemonClient,
+    address: &str,
+    command: &str,
+    hex: bool,
+) -> anyhow::Result<()> {
+    let command = command.trim();
+    if command.is_empty() {
+        return Ok(());
+    }
+    if is_query(command) {
+        let bytes = client.query_raw(address, command)?;
+        if hex {
+            println!("{}", to_hex(&bytes));
+        } else {
+            println!("{}", String::from_utf8_lossy(&bytes).trim());
+        }
+    } else {
+        client.write(address, command)?;
+    }
+    Ok(())
+}
+
+/// Interactive SCPI over a daemon connection, like [`interactive`].
+#[cfg(unix)]
+fn daemon_interactive(
+    client: &mut omariglol_core::DaemonClient,
+    address: &str,
+    hex: bool,
+) -> anyhow::Result<()> {
+    let stdin = std::io::stdin();
+    let mut input = stdin.lock();
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if input.read_line(&mut line)? == 0 {
+            break;
+        }
+        let command = line.trim();
+        if matches!(command, "quit" | "exit") {
+            break;
+        }
+        daemon_run_command(client, address, command, hex)?;
     }
     Ok(())
 }
@@ -2344,6 +2534,44 @@ mod tests {
         assert_eq!(interval_ms, 100);
         assert_eq!(count, 2);
         assert!(json);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_daemon_args_parse() {
+        let cli = Cli::try_parse_from([
+            "riglol",
+            "daemon",
+            "--socket",
+            "/tmp/riglol.sock",
+            "scpi",
+            "--raw",
+            "192.168.1.50",
+            "*IDN?",
+            ":RUN",
+        ])
+        .expect("daemon args parse");
+        let Command::Daemon(args) = cli.command else {
+            panic!("expected the daemon command");
+        };
+        assert_eq!(
+            args.socket.as_deref(),
+            Some(std::path::Path::new("/tmp/riglol.sock"))
+        );
+        let super::DaemonCommand::Scpi {
+            address,
+            commands,
+            raw,
+            usb,
+            ..
+        } = args.command
+        else {
+            panic!("expected the daemon scpi subcommand");
+        };
+        assert_eq!(address, "192.168.1.50");
+        assert_eq!(commands, vec!["*IDN?", ":RUN"]);
+        assert!(raw);
+        assert!(!usb);
     }
 
     #[test]

@@ -47,6 +47,27 @@ Responses carry `ok`, and on failure an `error` string:
 `transport` is `auto` (default: `usb:` prefix means USBTMC, otherwise VXI-11),
 `vxi11`, `raw` or `usb`. Byte payloads use hex so binary responses survive JSON.
 
+## From Python
+
+`omariglol.connect()` uses the daemon when a socket is configured, so every
+script that connects to the same address shares one instrument session:
+
+```python
+import omariglol
+
+# Explicit socket...
+scope = omariglol.connect("192.168.1.50", daemon="/run/user/1000/riglol.sock")
+# ...or export OMARIGLOL_DAEMON and omit the argument:
+#   scope = omariglol.connect("192.168.1.50")
+# An empty value (daemon="") disables the daemon for one connection.
+print(scope.idn())
+scope.write(":RUN")
+print(scope.query(":MEAS:VPP?"))
+```
+
+`query_raw()` still returns bytes (hex on the wire), and the `timeout` property
+maps to the shared session's timeout.
+
 ## Concurrency
 
 Each client connection is served on its own thread, while every session is
@@ -56,6 +77,5 @@ on the wire.
 
 ## Limits
 
-The daemon's CLI surface is complete; Python's `omariglol.connect()` does not
-route through it yet, so scripts still open their own sessions. The desktop app
-and script engine can adopt `DaemonClient` from `omariglol-core` later.
+The daemon is a Unix-socket service, so it is only compiled on Unix targets.
+The desktop app does not use `DaemonClient` yet; it opens its own sessions.

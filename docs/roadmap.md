@@ -132,7 +132,8 @@ Python scripting plus Omarchy integration.
 - [ ] Script library in the desktop Script mode
 - [x] Headless daemon core and CLI: `riglol daemon serve|scpi|list|close|stop`
       sharing sessions over a Unix socket (`Daemon`, `DaemonClient`)
-- [ ] Python `connect()` routed through the daemon
+- [x] Python `connect()` routed through the daemon (`connect(..., daemon=path)`
+      or `OMARIGLOL_DAEMON`)
 
 ## Later
 

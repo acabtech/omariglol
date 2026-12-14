@@ -79,6 +79,8 @@ pub enum Request {
     },
     /// Send a query and return its response as text.
     Query { address: String, command: String },
+    /// Identify the session's instrument (`*IDN?`).
+    Identify { address: String },
     /// Send a query and return its response bytes (hex-encoded on the wire).
     QueryRaw { address: String, command: String },
     /// Send a command without reading a response.
@@ -337,6 +339,11 @@ impl Broker {
                 let mut session = lock(&session);
                 Ok(Response::data(session.query(&command)?))
             }
+            Request::Identify { address } => {
+                let session = self.session(&address)?;
+                let mut session = lock(&session);
+                Ok(Response::data(session.identify()?))
+            }
             Request::QueryRaw { address, command } => {
                 let session = self.session(&address)?;
                 let mut session = lock(&session);
@@ -589,6 +596,16 @@ impl DaemonClient {
             .call(&Request::Query {
                 address: address.to_string(),
                 command: command.to_string(),
+            })?
+            .data
+            .unwrap_or_default())
+    }
+
+    /// `*IDN?` for a session.
+    pub fn identify(&mut self, address: &str) -> Result<String> {
+        Ok(self
+            .call(&Request::Identify {
+                address: address.to_string(),
             })?
             .data
             .unwrap_or_default())

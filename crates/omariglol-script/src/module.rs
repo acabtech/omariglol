@@ -56,10 +56,94 @@ pub(crate) fn script_err_to_py(err: ScriptError) -> PyErr {
 }
 
 /// A live connection to one instrument, as seen from Python.
+///
+/// The link is either a direct [`Session`] or, when the daemon is configured,
+/// a proxy to the daemon that owns the session, so several scripts can share
+/// one instrument connection.
 #[pyclass]
 pub struct Instrument {
-    session: Session,
+    link: Box<dyn InstrumentLink>,
     timeout: Duration,
+}
+
+/// What an [`Instrument`] talks to. Keeps the direct and daemon-backed
+/// connections interchangeable for the Python methods.
+trait InstrumentLink: Send + Sync {
+    fn send(&mut self, command: &str) -> omariglol_core::Result<()>;
+    fn query(&mut self, command: &str) -> omariglol_core::Result<String>;
+    fn query_raw(&mut self, command: &str) -> omariglol_core::Result<Vec<u8>>;
+    fn identify(&mut self) -> omariglol_core::Result<String>;
+    fn set_timeout(&mut self, timeout: Duration) -> omariglol_core::Result<()>;
+    fn close(&mut self) -> omariglol_core::Result<()>;
+    fn description(&self) -> String;
+}
+
+impl InstrumentLink for Session {
+    fn send(&mut self, command: &str) -> omariglol_core::Result<()> {
+        Session::send(self, command)
+    }
+
+    fn query(&mut self, command: &str) -> omariglol_core::Result<String> {
+        Session::query(self, command)
+    }
+
+    fn query_raw(&mut self, command: &str) -> omariglol_core::Result<Vec<u8>> {
+        Session::query_raw(self, command)
+    }
+
+    fn identify(&mut self) -> omariglol_core::Result<String> {
+        Session::identify(self)
+    }
+
+    fn set_timeout(&mut self, timeout: Duration) -> omariglol_core::Result<()> {
+        Session::set_timeout(self, timeout)
+    }
+
+    fn close(&mut self) -> omariglol_core::Result<()> {
+        Session::close(self)
+    }
+
+    fn description(&self) -> String {
+        Session::description(self)
+    }
+}
+
+/// A proxy to a session held by the daemon.
+#[cfg(unix)]
+struct DaemonLink {
+    client: omariglol_core::DaemonClient,
+    address: String,
+}
+
+#[cfg(unix)]
+impl InstrumentLink for DaemonLink {
+    fn send(&mut self, command: &str) -> omariglol_core::Result<()> {
+        self.client.write(&self.address, command)
+    }
+
+    fn query(&mut self, command: &str) -> omariglol_core::Result<String> {
+        self.client.query(&self.address, command)
+    }
+
+    fn query_raw(&mut self, command: &str) -> omariglol_core::Result<Vec<u8>> {
+        self.client.query_raw(&self.address, command)
+    }
+
+    fn identify(&mut self) -> omariglol_core::Result<String> {
+        self.client.identify(&self.address)
+    }
+
+    fn set_timeout(&mut self, timeout: Duration) -> omariglol_core::Result<()> {
+        self.client.set_timeout(&self.address, timeout)
+    }
+
+    fn close(&mut self) -> omariglol_core::Result<()> {
+        self.client.close(&self.address).map(|_| ())
+    }
+
+    fn description(&self) -> String {
+        format!("daemon session {}", self.address)
+    }
 }
 
 #[pymethods]
@@ -67,26 +151,26 @@ impl Instrument {
     /// Write a command, adding a terminator if the caller omitted one.
     fn write(&mut self, command: &str) -> PyResult<()> {
         context::checkpoint().map_err(script_err_to_py)?;
-        self.session.send(command).map_err(to_pyerr)
+        self.link.send(command).map_err(to_pyerr)
     }
 
     /// Send a query and return the response as a trimmed string.
     fn query(&mut self, command: &str) -> PyResult<String> {
         context::checkpoint().map_err(script_err_to_py)?;
-        self.session.query(command).map_err(to_pyerr)
+        self.link.query(command).map_err(to_pyerr)
     }
 
     /// Send a query and return the raw response bytes.
     fn query_raw<'py>(&mut self, py: Python<'py>, command: &str) -> PyResult<Bound<'py, PyBytes>> {
         context::checkpoint().map_err(script_err_to_py)?;
-        let bytes = self.session.query_raw(command).map_err(to_pyerr)?;
+        let bytes = self.link.query_raw(command).map_err(to_pyerr)?;
         Ok(PyBytes::new(py, &bytes))
     }
 
     /// Identify the instrument with `*IDN?`.
     fn idn(&mut self) -> PyResult<String> {
         context::checkpoint().map_err(script_err_to_py)?;
-        self.session.identify().map_err(to_pyerr)
+        self.link.identify().map_err(to_pyerr)
     }
 
     /// The socket timeout, in seconds.
@@ -99,14 +183,14 @@ impl Instrument {
     #[setter]
     fn set_timeout(&mut self, seconds: f64) -> PyResult<()> {
         let timeout = timeout_from_secs(seconds)?;
-        self.session.set_timeout(timeout).map_err(to_pyerr)?;
+        self.link.set_timeout(timeout).map_err(to_pyerr)?;
         self.timeout = timeout;
         Ok(())
     }
 
     /// Release the link.
     fn close(&mut self) -> PyResult<()> {
-        self.session.close().map_err(to_pyerr)
+        self.link.close().map_err(to_pyerr)
     }
 
     fn __enter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
@@ -125,21 +209,25 @@ impl Instrument {
     }
 
     fn __repr__(&self) -> String {
-        format!("<omariglol.Instrument {}>", self.session.description())
+        format!("<omariglol.Instrument {}>", self.link.description())
     }
 }
 
 /// Open a connection to an instrument.
 ///
-/// `transport` is `"vxi11"` (the default) or `"raw"`; `port` overrides the
-/// transport default; `timeout` is in seconds.
+/// `transport` is `"vxi11"` (the default), `"raw"` or `"usb"`; `port`
+/// overrides the transport default; `timeout` is in seconds. When `daemon` is
+/// a socket path (or `OMARIGLOL_DAEMON` is set), the connection is proxied
+/// through the daemon, so every script using the same address shares one
+/// instrument session.
 #[pyfunction]
-#[pyo3(signature = (address, transport=None, port=None, timeout=None))]
+#[pyo3(signature = (address, transport=None, port=None, timeout=None, daemon=None))]
 fn connect(
     address: &str,
     transport: Option<&str>,
     port: Option<u16>,
     timeout: Option<f64>,
+    daemon: Option<&str>,
 ) -> PyResult<Instrument> {
     let defaults = context::defaults().unwrap_or_else(|| context::ScriptDefaults {
         transport: Transport::Vxi11,
@@ -159,11 +247,31 @@ fn connect(
         }
     };
 
-    let device = Device::from_address(address, kind).map_err(to_pyerr)?;
     let timeout = timeout
         .map(timeout_from_secs)
         .transpose()?
         .unwrap_or(defaults.timeout);
+
+    // The daemon owns instrument sessions when it is configured; ask it to
+    // open (or reuse) this address instead of opening a second connection.
+    #[cfg(unix)]
+    if let Some(socket) = daemon_socket(daemon) {
+        let mut client = omariglol_core::DaemonClient::connect(&socket).map_err(to_pyerr)?;
+        client
+            .open(address, Some(&kind.to_string()), port, timeout)
+            .map_err(to_pyerr)?;
+        return Ok(Instrument {
+            link: Box::new(DaemonLink {
+                client,
+                address: address.to_string(),
+            }),
+            timeout,
+        });
+    }
+    #[cfg(not(unix))]
+    let _ = daemon;
+
+    let device = Device::from_address(address, kind).map_err(to_pyerr)?;
 
     let mut target = Target::from_device(&device, kind).with_timeout(timeout);
     if let Some(port) = port {
@@ -171,7 +279,24 @@ fn connect(
     }
 
     let session = Session::open(target).map_err(to_pyerr)?;
-    Ok(Instrument { session, timeout })
+    Ok(Instrument {
+        link: Box::new(session),
+        timeout,
+    })
+}
+
+/// The daemon socket to use: the explicit argument, else `OMARIGLOL_DAEMON`.
+/// An empty value disables the daemon.
+#[cfg(unix)]
+fn daemon_socket(requested: Option<&str>) -> Option<PathBuf> {
+    match requested {
+        Some(path) if !path.is_empty() => Some(PathBuf::from(path)),
+        Some(_) => None,
+        None => std::env::var("OMARIGLOL_DAEMON")
+            .ok()
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from),
+    }
 }
 
 /// Emit a named numeric sample, for live charts.
@@ -387,5 +512,110 @@ mod tests {
             assert!(timeout_from_secs(f64::INFINITY).is_err());
             assert!(timeout_from_secs(f64::MAX).is_err());
         });
+    }
+
+    /// `connect(..., daemon=socket)` must go through the daemon: two connects
+    /// to one address share a single opened session, and the instrument
+    /// methods proxy to it.
+    #[cfg(unix)]
+    #[test]
+    fn test_connect_through_daemon_shares_a_session() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use omariglol_core::daemon::{Daemon, DaemonClient, DaemonSession, SessionOpener};
+
+        struct FakeSession {
+            id: String,
+        }
+
+        impl DaemonSession for FakeSession {
+            fn identify(&mut self) -> omariglol_core::Result<String> {
+                Ok(format!("FAKE,{}", self.id))
+            }
+
+            fn query(&mut self, command: &str) -> omariglol_core::Result<String> {
+                Ok(format!("{}={command}", self.id))
+            }
+
+            fn query_raw(&mut self, command: &str) -> omariglol_core::Result<Vec<u8>> {
+                Ok(format!("{}={command}", self.id).into_bytes())
+            }
+
+            fn write(&mut self, _command: &str) -> omariglol_core::Result<()> {
+                Ok(())
+            }
+
+            fn set_timeout(&mut self, _timeout: Duration) -> omariglol_core::Result<()> {
+                Ok(())
+            }
+
+            fn description(&self) -> String {
+                format!("fake {}", self.id)
+            }
+        }
+
+        #[derive(Default)]
+        struct FakeOpener {
+            opens: Arc<AtomicUsize>,
+        }
+
+        impl SessionOpener for FakeOpener {
+            fn open(
+                &self,
+                address: &str,
+                _transport: Option<&str>,
+                _port: Option<u16>,
+                _timeout: Duration,
+            ) -> omariglol_core::Result<Box<dyn DaemonSession>> {
+                self.opens.fetch_add(1, Ordering::SeqCst);
+                Ok(Box::new(FakeSession {
+                    id: address.to_string(),
+                }))
+            }
+        }
+
+        let path = std::env::temp_dir().join(format!(
+            "omariglol-script-daemon-{}-{}.sock",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let opens = Arc::new(AtomicUsize::new(0));
+        let daemon = Daemon::bind(
+            &path,
+            Box::new(FakeOpener {
+                opens: Arc::clone(&opens),
+            }),
+        )
+        .expect("bind daemon");
+        let handle = std::thread::spawn(move || daemon.run());
+        let socket = path.to_str().expect("utf-8 socket path").to_string();
+
+        Python::with_gil(|py| {
+            let mut first =
+                connect("192.168.1.50", None, None, None, Some(&socket)).expect("first connect");
+            let mut second =
+                connect("192.168.1.50", None, None, None, Some(&socket)).expect("second connect");
+            // Both scripts share the daemon's one session.
+            assert_eq!(opens.load(Ordering::SeqCst), 1);
+
+            assert_eq!(first.idn().unwrap(), "FAKE,192.168.1.50");
+            assert_eq!(second.query(":MEAS?").unwrap(), "192.168.1.50=:MEAS?");
+            first.set_timeout(1.5).unwrap();
+            assert_eq!(first.timeout(), 1.5);
+            assert_eq!(
+                first.query_raw(py, "wave?").unwrap().as_bytes(),
+                b"192.168.1.50=wave?"
+            );
+            first.write(":RUN").unwrap();
+            first.close().unwrap();
+        });
+
+        let mut client = DaemonClient::connect(&path).expect("control client");
+        client.shutdown().expect("shutdown");
+        handle.join().expect("daemon thread").expect("daemon run");
     }
 }

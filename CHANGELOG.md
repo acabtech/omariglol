@@ -14,6 +14,10 @@ semantic versioning.
   speak newline-delimited JSON, reuse an address's session instead of reopening
   it, serialize traffic per session, replace stale sockets and refuse live
   ones. The broker is unit-tested against a fake instrument backend.
+- **Python `connect()` through the daemon.** `omariglol.connect(address,
+  daemon=socket)` (or `OMARIGLOL_DAEMON`) proxies every instrument method to the
+  daemon, so several scripts share one session; `daemon=""` opts out for one
+  connection.
 - **Script library.** `riglol snippet list|add|show|edit|remove|run` saves
   named Python snippets under `~/.config/omariglol/snippets` and runs them
   through the embedded engine. The core `SnippetLibrary` is the same store the

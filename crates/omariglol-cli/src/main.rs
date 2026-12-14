@@ -1712,6 +1712,18 @@ fn cmd_workspace(args: WorkspaceArgs) -> anyhow::Result<()> {
             timeout,
             workspace,
         } => {
+            if label.is_none()
+                && !vxi11
+                && !raw
+                && !usb
+                && port.is_none()
+                && !clear_port
+                && timeout.is_none()
+            {
+                anyhow::bail!(
+                    "nothing to change; pass --label, --vxi11/--raw/--usb, --port, --clear-port or --timeout"
+                );
+            }
             let id = resolve_workspace_id(&manager, workspace.as_deref(), &dir)?;
             let target = manager.get_mut(&id).expect("resolved above");
             let instrument_id = target

@@ -256,6 +256,7 @@ Panel {
     root.detecting = true
     root.discoveryError = ""
     root.addStatus = ""
+    root.editStatus = ""
     root.pendingRemoveId = ""
     discoveryProc.running = true
   }
@@ -277,6 +278,7 @@ Panel {
     if (root.anyBusy) return
     var id = String(instrumentId || "")
     if (!id) return
+    root.pendingRemoveId = ""
     root.measuringId = id
     root.measuringInstrumentId = id
     measureOneProc.running = true

@@ -185,7 +185,11 @@ impl WorkspaceInstrument {
     /// The instrument's display name.
     #[getter]
     fn name(&self) -> String {
-        self.name.clone()
+        let data = self.data.lock().unwrap();
+        data.inner
+            .instrument(&self.id)
+            .map(|instrument| instrument.label())
+            .unwrap_or_else(|| self.name.clone())
     }
 
     /// The instrument's stable id.
@@ -232,7 +236,8 @@ impl WorkspaceInstrument {
             .unwrap_or_default()
     }
 
-    /// Change the transport. The instrument is re-keyed if its id encodes it.
+    /// Change the transport. The instrument is re-keyed if its id encodes it,
+    /// so other handles to the same instrument become stale.
     #[setter]
     fn set_transport(&mut self, transport: &str) -> PyResult<()> {
         let transport = parse_transport(transport)?;
@@ -386,7 +391,7 @@ impl WorkspaceInstrument {
     }
 
     fn __repr__(&self) -> String {
-        format!("<omariglol.WorkspaceInstrument {}>", self.name)
+        format!("<omariglol.WorkspaceInstrument {}>", self.label())
     }
 }
 
@@ -535,7 +540,11 @@ impl Workspace {
     #[staticmethod]
     fn create(name: &str, dir: Option<PathBuf>) -> PyResult<Self> {
         let dir = dir.unwrap_or_else(default_dir);
-        Ok(Workspace::from_core(CoreWorkspace::new(name), Some(dir)))
+        let workspace = Workspace::from_core(CoreWorkspace::new(name), Some(dir));
+        // Match the autosave behaviour of every other structural change, so a
+        // script that creates a workspace and exits still leaves it on disk.
+        workspace.data.lock().unwrap().persist()?;
+        Ok(workspace)
     }
 
     /// The workspace's name.
@@ -1362,6 +1371,14 @@ mod tests {
 
         let loaded = load_workspace(&dir, "Context edited").unwrap();
         assert_eq!(loaded.name, "Context edited");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_workspace_create_persists() {
+        let dir = std::env::temp_dir().join(format!("omariglol-create-{}", now_millis()));
+        let _workspace = Workspace::create("Created", Some(dir.clone())).unwrap();
+        assert!(load_workspace(&dir, "Created").is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

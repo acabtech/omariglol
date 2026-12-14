@@ -39,7 +39,9 @@ function instrumentMeasureCommand(binary, workspace, instrumentId) {
 
 /** The argv for `riglol workspace remove <instrument>`. */
 function removeCommand(binary, workspace, instrumentId) {
-  var args = [binary || "riglol", "workspace", "remove", String(instrumentId)];
+  // The panel is not a terminal, so the CLI's confirmation guard needs
+  // --yes; the panel itself asks for a second tap before calling this.
+  var args = [binary || "riglol", "workspace", "remove", String(instrumentId), "--yes"];
   if (workspace) args.push("--workspace", String(workspace));
   return args;
 }

@@ -203,8 +203,15 @@ fn no_workspace() -> CommandError {
 /// What the desktop's one-step undo will restore.
 #[derive(Clone)]
 enum UndoEntry {
-    /// A workspace snapshot plus whether it was the active one.
-    Workspace { workspace: Workspace, active: bool },
+    /// A workspace snapshot, whether it was active, and a fingerprint of the
+    /// workspace right after the destructive action (`None` when it was
+    /// deleted). Undo refuses to run if the workspace changed since, so a
+    /// later edit or connection is never silently reverted.
+    Workspace {
+        workspace: Workspace,
+        active: bool,
+        expected_fingerprint: Option<String>,
+    },
     /// The discovery cache entries cleared by the last action.
     Discovery { entries: Vec<CachedInstrument> },
 }
@@ -288,14 +295,26 @@ impl WorkspaceState {
     }
 
     /// Remember a workspace so the undo toast can put it back.
-    fn snapshot_workspace(&self, manager: &WorkspaceManager, id: &WorkspaceId) {
-        if let Some(workspace) = manager.get(id) {
-            let active = manager.active_id() == Some(id);
-            *self.undo.lock().unwrap() = Some(UndoEntry::Workspace {
-                workspace: workspace.clone(),
-                active,
-            });
-        }
+    ///
+    /// `expected_fingerprint` is the serialized state right after the
+    /// destructive action; undo only applies while the workspace still looks
+    /// like that.
+    fn set_workspace_undo(
+        &self,
+        workspace: Workspace,
+        active: bool,
+        expected_fingerprint: Option<String>,
+    ) {
+        *self.undo.lock().unwrap() = Some(UndoEntry::Workspace {
+            workspace,
+            active,
+            expected_fingerprint,
+        });
+    }
+
+    /// The fingerprint used to decide whether an undo snapshot is still valid.
+    fn workspace_fingerprint(workspace: &Workspace) -> String {
+        serde_json::to_string(workspace).unwrap_or_default()
     }
 
     /// Remember the discovery cache so the undo toast can put it back.
@@ -763,9 +782,13 @@ pub async fn workspace_delete(state: State<'_, WorkspaceState>, id: String) -> C
             .get(&workspace_id)
             .map(|workspace| workspace.instrument_ids())
             .unwrap_or_default();
-        state.snapshot_workspace(&manager, &workspace_id);
+        let snapshot = manager.get(&workspace_id).cloned();
+        let was_active = manager.active_id() == Some(&workspace_id);
         if !manager.delete(&workspace_id) {
             return Err(no_workspace());
+        }
+        if let Some(snapshot) = snapshot {
+            state.set_workspace_undo(snapshot, was_active, None);
         }
         let remaining_ids: Vec<InstrumentId> = manager
             .list()
@@ -866,10 +889,17 @@ pub async fn workspace_remove_instrument(
     {
         let mut manager = state.manager.lock().unwrap();
         let workspace_id = manager.active_id().cloned().ok_or_else(no_workspace)?;
-        state.snapshot_workspace(&manager, &workspace_id);
+        let snapshot = manager.get(&workspace_id).cloned();
+        let was_active = manager.active_id() == Some(&workspace_id);
         let workspace = manager.active_mut().ok_or_else(no_workspace)?;
         if !workspace.remove_instrument(&id) {
             return Err(no_instrument(&id));
+        }
+        let expected = manager
+            .get(&workspace_id)
+            .map(WorkspaceState::workspace_fingerprint);
+        if let Some(snapshot) = snapshot {
+            state.set_workspace_undo(snapshot, was_active, expected);
         }
     }
     save_active_workspace(&state)?;
@@ -958,13 +988,22 @@ pub async fn workspace_undo(state: State<'_, WorkspaceState>) -> CommandResult<b
         return Ok(false);
     };
     match entry {
-        UndoEntry::Workspace { workspace, active } => {
+        UndoEntry::Workspace {
+            workspace,
+            active,
+            expected_fingerprint,
+        } => {
             let id = workspace.id.clone();
             // A restored instrument has no live session; never show it as
             // connected. Read the session ids before taking the manager lock
             // to keep the lock order (manager, then sessions) intact.
             let live: Vec<InstrumentId> = state.sessions.lock().unwrap().keys().cloned().collect();
             let mut manager = state.manager.lock().unwrap();
+            // The workspace moved on since the action: keep the newer state.
+            let current = manager.get(&id).map(WorkspaceState::workspace_fingerprint);
+            if current != expected_fingerprint {
+                return Ok(false);
+            }
             manager.restore(workspace, active);
             if let Some(restored) = manager.get_mut(&id) {
                 for instrument in &mut restored.instruments {

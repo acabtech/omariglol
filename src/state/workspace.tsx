@@ -128,6 +128,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     setUndoable(null);
   }, []);
 
+  // Do not leave a timer behind when the provider unmounts.
+  useEffect(
+    () => () => {
+      if (undoTimer.current != null) window.clearTimeout(undoTimer.current);
+    },
+    [],
+  );
+
   // Keep the latest selection without re-creating callbacks.
   const selectedRef = useRef<string | null>(null);
   selectedRef.current = selectedId;

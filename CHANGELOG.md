@@ -4,6 +4,22 @@ All notable changes to this project are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 semantic versioning.
 
+## [Unreleased]
+
+### Fixed
+
+- The Omarchy panel's instrument removal now passes `--yes`, so the CLI's
+  confirmation guard no longer rejects the panel's own two-tap confirmation.
+- Desktop undo refuses to restore a stale snapshot: an edit or connection made
+  after the undoable action is never silently reverted.
+- The desktop Workspace editor validates the port (`1..=65535`) and timeout
+  before saving, and stays open when the save fails.
+- `riglol workspace edit` with no options now reports that there is nothing to
+  change instead of rewriting the workspace unchanged.
+- `Workspace.create()` in Python writes the workspace to disk immediately, and
+  instrument handles read the live label instead of a cached one.
+- The Omarchy documentation no longer claims Detect adds what it finds.
+
 ## [0.2.1] — 2026-12-13
 
 ### Added

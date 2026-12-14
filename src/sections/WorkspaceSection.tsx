@@ -24,6 +24,17 @@ interface InstrumentDraft {
   timeout: string;
 }
 
+/** Parse an optional port field, rejecting anything outside 1..=65535. */
+function parsePort(text: string): { valid: boolean; value?: number } {
+  const trimmed = text.trim();
+  if (trimmed === "") return { valid: true };
+  const value = Number(trimmed);
+  if (!Number.isInteger(value) || value < 1 || value > 65535) {
+    return { valid: false };
+  }
+  return { valid: true, value };
+}
+
 export default function WorkspaceSection() {
   const {
     workspace,
@@ -67,21 +78,25 @@ export default function WorkspaceSection() {
 
   const saveEdit = useCallback(async () => {
     if (!editing) return;
-    const port = draft.port.trim();
+    const parsedPort = parsePort(draft.port);
     const timeout = Number(draft.timeout);
-    await updateInstrument({
+    if (!parsedPort.valid || !Number.isFinite(timeout) || timeout <= 0) return;
+    const saved = await updateInstrument({
       instrumentId: editing,
       label: draft.label,
       transport: draft.transport,
-      port: port === "" ? undefined : Number(port),
-      clearPort: port === "",
-      timeoutSecs:
-        Number.isFinite(timeout) && timeout > 0
-          ? Math.max(1, Math.round(timeout))
-          : undefined,
+      port: parsedPort.value,
+      // A USB instrument has no port, and an empty field means "default".
+      clearPort: draft.transport === "usb" || parsedPort.value === undefined,
+      timeoutSecs: Math.max(1, Math.round(timeout)),
     });
-    setEditing(null);
+    if (saved) setEditing(null);
   }, [draft, editing, updateInstrument]);
+
+  const portField = parsePort(draft.port);
+  const timeoutField = Number(draft.timeout);
+  const editValid =
+    portField.valid && Number.isFinite(timeoutField) && timeoutField > 0;
 
   const onCreate = useCallback(async () => {
     const name = newName.trim();
@@ -360,13 +375,18 @@ export default function WorkspaceSection() {
               </Field>
             </div>
             <div className="action-row">
-              <Button variant="primary" onClick={() => void saveEdit()}>
+              <Button
+                variant="primary"
+                disabled={!editValid}
+                onClick={() => void saveEdit()}
+              >
                 Save changes
               </Button>
               <Button onClick={() => setEditing(null)}>Cancel</Button>
               <span className="action-row__hint">
-                Changing the transport re-keys the instrument; presets, rules and
-                triggers follow it.
+                {editValid
+                  ? "Changing the transport re-keys the instrument; presets, rules and triggers follow it."
+                  : "Enter a port between 1 and 65535 and a timeout above 0."}
               </span>
             </div>
           </div>

@@ -138,7 +138,8 @@ Python scripting plus Omarchy integration.
 
 ## Later
 
-- [ ] Instrument profile database beyond the current driver table
+- [x] Instrument profile database beyond the current driver table
+      (`riglol profile`, `~/.config/omariglol/profiles/*.json`)
 - [x] Screenshot diffing for regression runs (`riglol screenshot-diff`)
 - [ ] HDF5 data export (CSV already lands through `CsvLogger`)
 - [x] LXI `*SRQ` subscription (VXI-11 interrupt channel)

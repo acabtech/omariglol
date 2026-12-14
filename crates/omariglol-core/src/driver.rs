@@ -21,6 +21,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::profiles::ProfileDatabase;
 use crate::screenshot::profile_for_idn;
 
 /// The broad class of an instrument, inferred from its `*IDN?` string or, for a
@@ -235,18 +236,38 @@ impl InstrumentDriver {
     /// A known family's rich profile is preferred; otherwise the generic
     /// type-based command set is used.
     pub fn from_idn(idn: &str) -> Self {
-        let instrument_type = classify_idn(idn);
-        let profile = profile_for_idn(idn).map(|p| p.name.to_string());
-        let (profile_name, commands) = match vendor_commands(idn) {
-            Some((name, commands)) => (Some(name.to_string()), commands),
-            None => (None, generic_commands(instrument_type)),
+        Self::build(idn, None)
+    }
+
+    /// Like [`from_idn`](Self::from_idn), but also consults a data-driven
+    /// [`ProfileDatabase`] when no compiled profile matches.
+    pub fn from_idn_with_database(idn: &str, database: &ProfileDatabase) -> Self {
+        Self::build(idn, Some(database))
+    }
+
+    fn build(idn: &str, database: Option<&ProfileDatabase>) -> Self {
+        let database_profile = database.and_then(|database| database.find_by_idn(idn));
+        let compiled = vendor_commands(idn).map(|(name, commands)| (name.to_string(), commands));
+        let (profile_name, commands, instrument_type) = match compiled {
+            Some((name, commands)) => (Some(name), commands, classify_idn(idn)),
+            None => match database_profile {
+                Some(profile) => (
+                    Some(profile.name.clone()),
+                    profile.driver_commands(),
+                    profile.instrument_type,
+                ),
+                None => {
+                    let instrument_type = classify_idn(idn);
+                    (None, generic_commands(instrument_type), instrument_type)
+                }
+            },
         };
         InstrumentDriver {
             instrument_type,
             vendor: idn_vendor(idn),
             model: idn_model_name(idn),
             profile: profile_name,
-            screenshot_profile: profile,
+            screenshot_profile: profile_for_idn(idn).map(|p| p.name.to_string()),
             commands,
         }
     }
@@ -1061,5 +1082,46 @@ mod tests {
                 profile.name
             );
         }
+    }
+
+    #[test]
+    fn test_from_idn_with_database() {
+        use crate::profiles::{InstrumentProfile, ProfileCommand, ProfileDatabase};
+
+        let mut database = ProfileDatabase::new();
+        database
+            .add(InstrumentProfile {
+                name: "Acme Spectrum".to_string(),
+                manufacturer: "Acme".to_string(),
+                idn_prefixes: vec!["ACME,ASPECTRUM".to_string()],
+                instrument_type: InstrumentType::SpectrumAnalyzer,
+                commands: vec![ProfileCommand {
+                    name: "peak_search".to_string(),
+                    scpi: ":PEAK".to_string(),
+                    query: false,
+                    description: "find the peak".to_string(),
+                    group: "measure".to_string(),
+                }],
+                notes: None,
+            })
+            .unwrap();
+
+        // The database supplies both the commands and the instrument type.
+        let driver = InstrumentDriver::from_idn_with_database("ACME,ASPECTRUM,1,2.0", &database);
+        assert_eq!(driver.profile.as_deref(), Some("Acme Spectrum"));
+        assert_eq!(driver.instrument_type, InstrumentType::SpectrumAnalyzer);
+        assert_eq!(driver.commands.len(), 1);
+        assert_eq!(driver.commands[0].name, "peak_search");
+
+        // A compiled profile still wins over the database.
+        let driver = InstrumentDriver::from_idn_with_database(
+            "RIGOL TECHNOLOGIES,DS1054Z,SN,1.0",
+            &database,
+        );
+        assert_eq!(driver.profile.as_deref(), Some("Rigol DS1000Z"));
+
+        // Without the database the ACME IDN falls back to the generic set.
+        let driver = InstrumentDriver::from_idn("ACME,ASPECTRUM,1,2.0");
+        assert!(driver.profile.is_none());
     }
 }

@@ -110,6 +110,9 @@ pub enum Command {
     /// List and inspect instruments attached over USB.
     Usb(UsbArgs),
 
+    /// Manage data-driven instrument profiles.
+    Profile(ProfileArgs),
+
     /// Run or talk to the headless daemon that shares instrument connections.
     #[cfg(unix)]
     Daemon(DaemonArgs),
@@ -765,6 +768,7 @@ fn main() -> anyhow::Result<()> {
         Command::Measure(args) => cmd_measure(args),
         Command::Autoscale(args) => cmd_autoscale(args),
         Command::Usb(args) => cmd_usb(args),
+        Command::Profile(args) => cmd_profile(args),
         #[cfg(unix)]
         Command::Daemon(args) => cmd_daemon(args),
     }
@@ -774,6 +778,51 @@ fn main() -> anyhow::Result<()> {
 pub struct UsbArgs {
     #[command(subcommand)]
     pub command: UsbCommand,
+}
+
+#[derive(Debug, Args)]
+pub struct ProfileArgs {
+    #[command(subcommand)]
+    pub command: ProfileAction,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ProfileAction {
+    /// List saved instrument profiles.
+    List {
+        /// Emit JSON instead of a table.
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Show one profile by name or *IDN?.
+    Show {
+        /// Profile name, or an *IDN? string to match.
+        #[arg(value_name = "NAME")]
+        name: String,
+
+        /// Emit JSON instead of a table.
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Validate and save a profile JSON file.
+    Add {
+        /// The profile document to add.
+        #[arg(value_name = "FILE")]
+        file: PathBuf,
+    },
+
+    /// Delete a saved profile.
+    Remove {
+        /// The profile name.
+        #[arg(value_name = "NAME")]
+        name: String,
+
+        /// Do not ask for confirmation.
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -1534,6 +1583,95 @@ fn cmd_usb(args: UsbArgs) -> anyhow::Result<()> {
 }
 
 // ---------------------------------------------------------------------------
+// profile
+// ---------------------------------------------------------------------------
+
+/// Manage the data-driven instrument profile database in
+/// `~/.config/omariglol/profiles`.
+fn cmd_profile(args: ProfileArgs) -> anyhow::Result<()> {
+    use omariglol_core::profiles::{InstrumentProfile, ProfileDatabase};
+
+    let mut database = ProfileDatabase::open_default()?;
+    match args.command {
+        ProfileAction::List { json } => {
+            if json {
+                println!("{}", serde_json::to_string_pretty(database.list())?);
+            } else if database.list().is_empty() {
+                println!(
+                    "no profiles saved in {}",
+                    ProfileDatabase::default_dir().display()
+                );
+            } else {
+                println!(
+                    "{:<24} {:<18} {:<18} PREFIXES",
+                    "NAME", "TYPE", "MANUFACTURER"
+                );
+                for profile in database.list() {
+                    println!(
+                        "{:<24} {:<18} {:<18} {}",
+                        profile.name,
+                        profile.instrument_type.label(),
+                        profile.manufacturer,
+                        profile.idn_prefixes.join(", "),
+                    );
+                }
+            }
+        }
+        ProfileAction::Show { name, json } => {
+            // Accept a name or something that looks like an *IDN? string.
+            let profile = database
+                .get(&name)
+                .or_else(|| database.find_by_idn(&name))
+                .ok_or_else(|| anyhow::anyhow!("no profile '{name}'"))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(profile)?);
+            } else {
+                println!("name:         {}", profile.name);
+                println!("manufacturer: {}", profile.manufacturer);
+                println!("type:         {}", profile.instrument_type.label());
+                println!("prefixes:     {}", profile.idn_prefixes.join(", "));
+                if let Some(notes) = &profile.notes {
+                    println!("notes:        {notes}");
+                }
+                println!();
+                let rows: Vec<Vec<String>> = profile
+                    .commands
+                    .iter()
+                    .map(|command| {
+                        vec![
+                            command.name.clone(),
+                            command.scpi.clone(),
+                            if command.query { "query" } else { "write" }.to_string(),
+                            command.group.clone(),
+                            command.description.clone(),
+                        ]
+                    })
+                    .collect();
+                print_table(&["COMMAND", "SCPI", "KIND", "GROUP", "DESCRIPTION"], &rows);
+            }
+        }
+        ProfileAction::Add { file } => {
+            let text = std::fs::read_to_string(&file)?;
+            let profile: InstrumentProfile = serde_json::from_str(&text)?;
+            let name = profile.name.clone();
+            database.add(profile)?;
+            println!("saved profile '{name}'");
+        }
+        ProfileAction::Remove { name, yes } => {
+            let label = database
+                .get(&name)
+                .ok_or_else(|| anyhow::anyhow!("no profile '{name}'"))?
+                .name
+                .clone();
+            confirm_destructive(&format!("remove profile '{label}'"), yes)?;
+            database.remove(&name)?;
+            println!("removed profile '{label}'");
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
 // daemon
 // ---------------------------------------------------------------------------
 
@@ -1852,7 +1990,8 @@ fn cmd_driver(args: DriverArgs) -> anyhow::Result<()> {
         args.timeout,
     )?;
     let idn = session.identify()?;
-    let driver = InstrumentDriver::from_idn(&idn);
+    let database = omariglol_core::ProfileDatabase::open_default()?;
+    let driver = InstrumentDriver::from_idn_with_database(&idn, &database);
 
     if args.json {
         println!("{}", serde_json::to_string_pretty(&driver)?);
@@ -2687,6 +2826,20 @@ mod tests {
         assert_eq!(commands, vec!["*IDN?", ":RUN"]);
         assert!(raw);
         assert!(!usb);
+    }
+
+    #[test]
+    fn test_profile_args_parse() {
+        let cli = Cli::try_parse_from(["riglol", "profile", "show", "Acme", "--json"])
+            .expect("profile args parse");
+        let Command::Profile(args) = cli.command else {
+            panic!("expected the profile command");
+        };
+        let super::ProfileAction::Show { name, json } = args.command else {
+            panic!("expected the show subcommand");
+        };
+        assert_eq!(name, "Acme");
+        assert!(json);
     }
 
     #[test]

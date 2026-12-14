@@ -77,6 +77,10 @@ The CLI mirrors `lxi-tools`, with Python in place of Lua:
 | `riglol run` | implemented | Execute a Python measurement script |
 | `riglol snippet` | implemented | Saved snippet library: list, add, show, edit, remove and run |
 | `riglol daemon` | implemented | Share instrument connections over a Unix socket: `serve`, `scpi`, `list`, `close`, `stop` |
+| `riglol profile` | implemented | Data-driven instrument profiles: `list`, `show`, `add` (a JSON file), `remove` |
+
+Instruments the compiled driver table does not know can be described with
+`riglol profile`; see [`docs/profiles.md`](docs/profiles.md).
 | `riglol driver` | implemented | Show the named command surface for an instrument, including the NanoVNA-H USBFix profile |
 | `riglol workspace` | implemented | Full lifecycle: list, create, show, use, add, edit, remove, rename and delete saved workspaces (`--json` where useful) |
 | `riglol measure` | implemented | Measure every instrument in a workspace in parallel |
@@ -234,7 +238,7 @@ the `daq` driver kind in `riglol usb list`.
 - **0.3.0** — scripting depth: the saved snippet library (CLI and desktop) and
   the headless daemon that shares instrument connections have landed; the
   desktop daemon surface remains.
-- **Later** — a broader instrument profile database.
+- **Later** — HDF5 export.
 
 ## License
 

@@ -106,6 +106,18 @@ impl CommandError {
 
 pub type CommandResult<T> = std::result::Result<T, CommandError>;
 
+/// Build a driver description, consulting the user's profile database when
+/// it is readable.
+///
+/// A missing or unreadable profile directory must never break instrument
+/// views, so a load error falls back to the compiled driver table.
+fn driver_for_idn(idn: &str) -> InstrumentDriver {
+    match omariglol_core::ProfileDatabase::open_default() {
+        Ok(database) => InstrumentDriver::from_idn_with_database(idn, &database),
+        Err(_) => InstrumentDriver::from_idn(idn),
+    }
+}
+
 /// Map a core error onto a machine-readable `kind` plus a message.
 ///
 /// Timeouts are classified first, so an OS-level `TimedOut` I/O error is
@@ -373,7 +385,7 @@ pub struct InstrumentView {
 
 impl From<&Instrument> for InstrumentView {
     fn from(instrument: &Instrument) -> Self {
-        let driver = instrument.idn.as_deref().map(InstrumentDriver::from_idn);
+        let driver = instrument.idn.as_deref().map(driver_for_idn);
         // A device with no `*IDN?` may still be a first-class USB instrument
         // (e.g. the NI USB-6009 DAQ, which speaks no SCPI at all). Fall back to
         // descriptor-based recognition. The `(Some(driver), _)` arm below takes
@@ -1146,7 +1158,7 @@ pub async fn instrument_connect(
             if let Some(workspace) = manager.active_mut() {
                 if let Some(instrument) = workspace.instrument_mut(&id) {
                     instrument.mark_connected(idn.clone(), now);
-                    instrument.capabilities = InstrumentDriver::from_idn(&idn)
+                    instrument.capabilities = driver_for_idn(&idn)
                         .commands
                         .iter()
                         .map(|c| c.name.clone())
@@ -1323,7 +1335,7 @@ pub async fn instrument_driver(
         .instrument(&id)
         .ok_or_else(|| no_instrument(&id))?;
     let idn = instrument.idn.clone().unwrap_or_default();
-    Ok(InstrumentDriver::from_idn(&idn))
+    Ok(driver_for_idn(&idn))
 }
 
 /// Run a named driver command against an instrument.
@@ -1349,7 +1361,7 @@ pub async fn instrument_run_command(
             .instrument(&id)
             .ok_or_else(|| no_instrument(&id))?;
         let idn = instrument.idn.clone().unwrap_or_default();
-        let driver = InstrumentDriver::from_idn(&idn);
+        let driver = driver_for_idn(&idn);
         let command = driver
             .command(&name)
             .ok_or_else(|| CommandError::new("no-command", format!("No command '{name}'.")))?;

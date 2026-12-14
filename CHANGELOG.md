@@ -8,6 +8,14 @@ semantic versioning.
 
 ### Added
 
+- **Instrument profile database.** `ProfileDatabase` loads data-driven
+  profiles from `~/.config/omariglol/profiles/*.json`: a name, `*IDN?`
+  prefixes, instrument type, notes and a named command surface. `riglol
+  profile list|show|add|remove` manages them, and `riglol driver` plus the
+  desktop instrument views consult the database when no compiled profile
+  matches (longest prefix wins, user profiles can override broader ones).
+  Profiles are validated, persisted one file per profile, and corrupt or
+  duplicate files are skipped on load.
 - **LXI event subscription and the VXI-11 abort channel.**
   `Vxi11Transport::wait_event(timeout)` waits for a service request, reads the
   status byte and, when the event summary bit is set, the standard event

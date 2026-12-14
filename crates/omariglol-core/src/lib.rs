@@ -61,6 +61,7 @@ pub mod instrument;
 pub mod measure;
 pub mod netconfig;
 pub mod preset;
+pub mod profiles;
 pub mod rule;
 pub mod screenshot;
 pub mod screenshot_diff;
@@ -99,6 +100,7 @@ pub use driver::{
 pub use instrument::{Instrument, InstrumentConfig, InstrumentId, InstrumentState};
 pub use measure::{MeasureReport, MeasurementResult, measure_workspace};
 pub use preset::{Preset, PresetPlan, PresetStep};
+pub use profiles::{InstrumentProfile, ProfileCommand, ProfileDatabase};
 pub use rule::{Comparison, EvaluationMode, Rule, RuleDecision};
 pub use screenshot_diff::{ChangedRegion, ImageDiff, diff_images, diff_screenshots};
 pub use snippets::{Snippet, SnippetLibrary};

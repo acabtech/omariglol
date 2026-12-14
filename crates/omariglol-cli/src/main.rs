@@ -80,6 +80,9 @@ pub enum Command {
     /// Capture an instrument's screen to an image file.
     Screenshot(ScreenshotArgs),
 
+    /// Compare two screenshots and report what changed.
+    ScreenshotDiff(ScreenshotDiffArgs),
+
     /// Capture a scope's waveform memory to a file (.npy by default).
     Capture(CaptureArgs),
 
@@ -433,6 +436,33 @@ pub struct ScreenshotArgs {
 }
 
 #[derive(Debug, Args)]
+pub struct ScreenshotDiffArgs {
+    /// The baseline image (PNG, BMP or JPEG).
+    #[arg(value_name = "BEFORE")]
+    pub before: PathBuf,
+
+    /// The new image.
+    #[arg(value_name = "AFTER")]
+    pub after: PathBuf,
+
+    /// Largest per-channel delta still treated as equal.
+    #[arg(long, default_value_t = 0, value_name = "N")]
+    pub threshold: u8,
+
+    /// Write the rendered diff (changed pixels in red) to this PNG.
+    #[arg(long, value_name = "FILE")]
+    pub output: Option<PathBuf>,
+
+    /// Emit JSON instead of a summary.
+    #[arg(long)]
+    pub json: bool,
+
+    /// Exit with status 1 when the images differ, for regression runs.
+    #[arg(long)]
+    pub fail_on_diff: bool,
+}
+
+#[derive(Debug, Args)]
 pub struct CaptureArgs {
     /// Instrument address, e.g. 192.168.1.50 or usb:0x1AB1:0x04CE.
     #[arg(value_name = "ADDRESS")]
@@ -697,6 +727,7 @@ fn main() -> anyhow::Result<()> {
         Command::Discover(args) => cmd_discover(args),
         Command::Scpi(args) => cmd_scpi(args),
         Command::Screenshot(args) => cmd_screenshot(args),
+        Command::ScreenshotDiff(args) => cmd_screenshot_diff(args),
         Command::Capture(args) => cmd_capture(args),
         Command::Benchmark(args) => cmd_benchmark(args),
         Command::Run(args) => cmd_run(args),
@@ -1138,6 +1169,53 @@ fn finish_screenshot(
         shot.format.extension(),
         shot.profile
     );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// screenshot-diff
+// ---------------------------------------------------------------------------
+
+/// Compare two screenshots and report what changed.
+///
+/// Decoding and comparison live in [`omariglol_core::screenshot_diff`]; this
+/// function reads the files, prints the summary and optionally writes the
+/// rendered diff.
+fn cmd_screenshot_diff(args: ScreenshotDiffArgs) -> anyhow::Result<()> {
+    let before = std::fs::read(&args.before)?;
+    let after = std::fs::read(&args.after)?;
+    let diff = omariglol_core::diff_images(&before, &after, args.threshold)?;
+
+    if let Some(output) = &args.output {
+        std::fs::write(output, diff.to_png()?)?;
+    }
+
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&diff)?);
+    } else {
+        println!("size:      {}x{}", diff.width, diff.height);
+        println!(
+            "changed:   {} / {} pixels ({:.3}%)",
+            diff.changed_pixels,
+            diff.total_pixels,
+            diff.changed_fraction * 100.0
+        );
+        println!("max delta: {}", diff.max_delta);
+        match &diff.changed_region {
+            Some(region) => println!(
+                "region:    {}x{} at ({}, {})",
+                region.width, region.height, region.x, region.y
+            ),
+            None => println!("region:    none"),
+        }
+        if let Some(output) = &args.output {
+            println!("wrote      {}", output.display());
+        }
+    }
+
+    if args.fail_on_diff && !diff.is_identical() {
+        std::process::exit(1);
+    }
     Ok(())
 }
 

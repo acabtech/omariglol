@@ -69,6 +69,7 @@ The CLI mirrors `lxi-tools`, with Python in place of Lua:
 | `riglol discover` | implemented | VXI-11 broadcast, non-disruptive UDP portmapper detection, mDNS/DNS-SD, subnet scan, USB enumeration, TTL cache, `--json`, `--add`, `--no-usb` |
 | `riglol scpi` | implemented | VXI-11, `--raw` or `--usb` (USBTMC), hex output, interactive mode |
 | `riglol screenshot` | implemented | IEEE-488.2 block capture, per-vendor profiles, `--command` override, `--usb`, automatic VXI-11 fallback when raw SCPI is unavailable |
+| `riglol screenshot-diff` | implemented | Compare two screenshots (PNG/BMP/JPEG), per-channel threshold, rendered diff PNG, `--json`, `--fail-on-diff` |
 | `riglol capture` | implemented | Full-memory waveform capture with DS1054Z RAW chunk stitching; writes NumPy `.npy` + JSON metadata, or CSV; `--usb`, `--raw`, `--source`, `--mode`, `--data-format` |
 | `riglol benchmark` | implemented | SCPI round-trip statistics, `--json`, `--usb` |
 | `riglol usb list` | implemented | Enumerate USB instruments and their USBTMC interface status |

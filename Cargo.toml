@@ -31,6 +31,8 @@ pyo3 = { version = "0.23", features = ["auto-initialize", "abi3-py310"] }
 # USB transport backend. Blocking, matching the core's deliberately blocking
 # transport model. Requires the libusb-1.0 system library at build time.
 rusb = "0.9"
+# Image decoding for screenshot diffing (PNG, BMP and JPEG screenshots).
+image = { version = "0.25", default-features = false, features = ["png", "bmp", "jpeg"] }
 
 [profile.release]
 codegen-units = 1

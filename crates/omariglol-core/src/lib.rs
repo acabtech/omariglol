@@ -63,6 +63,7 @@ pub mod netconfig;
 pub mod preset;
 pub mod rule;
 pub mod screenshot;
+pub mod screenshot_diff;
 pub mod snippets;
 pub mod timeline;
 pub mod transport;
@@ -98,6 +99,7 @@ pub use instrument::{Instrument, InstrumentConfig, InstrumentId, InstrumentState
 pub use measure::{MeasureReport, MeasurementResult, measure_workspace};
 pub use preset::{Preset, PresetPlan, PresetStep};
 pub use rule::{Comparison, EvaluationMode, Rule, RuleDecision};
+pub use screenshot_diff::{ChangedRegion, ImageDiff, diff_images, diff_screenshots};
 pub use snippets::{Snippet, SnippetLibrary};
 pub use timeline::{Timeline, TimelineEvent, TimelineEventKind};
 pub use trigger::{Trigger, TriggerError, TriggerState};

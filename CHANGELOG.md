@@ -8,6 +8,12 @@ semantic versioning.
 
 ### Added
 
+- **Screenshot diffing** for regression runs: `riglol screenshot-diff before
+  after [--threshold N] [--output diff.png] [--json] [--fail-on-diff]` decodes
+  PNG/BMP/JPEG, compares pixel by pixel and reports the changed count,
+  fraction, largest channel delta and the bounding box of the change. The
+  rendered diff marks changed pixels in red. Size mismatches are an error, not
+  a silent overlap comparison.
 - **Bounded digital traces** in the waveform model: `DigitalTrace` packs one
   channel's levels 64 to a `u64` word and refuses samples past its limit, and
   `DigitalWaveform` fans interleaved sample bytes out to per-channel traces

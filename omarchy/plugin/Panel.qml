@@ -70,6 +70,7 @@ Panel {
 
   property string editingId: ""
   property string editingLabel: ""
+  property bool editingUsb: false
   property string editStatus: ""
   property var editOptions: ({})
   property bool applyingEdit: false
@@ -216,12 +217,14 @@ Panel {
     root.pendingRemoveId = ""
     root.editingId = id
     root.editingLabel = String((instrument && instrument.label) || id)
+    root.editingUsb = id.indexOf("usb:") === 0
     root.editStatus = ""
   }
 
   function closeEditor() {
     root.editingId = ""
     root.editingLabel = ""
+    root.editingUsb = false
     root.editStatus = ""
   }
 
@@ -232,6 +235,31 @@ Panel {
     root.editStatus = ""
     root.applyingEdit = true
     editProc.running = true
+  }
+
+  // Validate a free-form timeout from the editor's text field.
+  function applyTimeout(text) {
+    var value = Number(String(text).trim())
+    if (!isFinite(value) || value <= 0) {
+      root.editStatus = "Timeout must be a positive number of seconds."
+      return
+    }
+    root.applyEdit({ timeout: Math.max(1, Math.round(value)) })
+  }
+
+  // Validate a free-form port. An empty field clears the override.
+  function applyPort(text) {
+    var trimmed = String(text).trim()
+    if (trimmed === "") {
+      root.applyEdit({ port: null })
+      return
+    }
+    var value = Number(trimmed)
+    if (!isFinite(value) || value < 1 || value > 65535 || Math.floor(value) !== value) {
+      root.editStatus = "Port must be a whole number from 1 to 65535."
+      return
+    }
+    root.applyEdit({ port: value })
   }
 
   // The trigger: a script wins when one is configured, otherwise measure all.
@@ -1031,6 +1059,30 @@ Panel {
                 }
 
                 Row {
+                  width: parent.width
+                  spacing: Style.space(10)
+
+                  Text {
+                    width: Style.space(58)
+                    text: "LABEL"
+                    color: Qt.darker(root.contentForeground, 1.5)
+                    font.family: root.contentFontFamily
+                    font.pixelSize: Style.font.caption
+                  }
+                  TextInput {
+                    width: parent.width - Style.space(58) - Style.space(10)
+                    text: root.editingLabel
+                    color: root.contentForeground
+                    font.family: root.contentFontFamily
+                    font.pixelSize: Style.font.caption
+                    selectByMouse: true
+                    placeholderText: "instrument label"
+                    placeholderTextColor: Qt.darker(root.contentForeground, 1.8)
+                    onAccepted: root.applyEdit({ label: text })
+                  }
+                }
+
+                Row {
                   spacing: Style.space(10)
 
                   Text {
@@ -1064,9 +1116,20 @@ Panel {
                     baseFont: root.contentFontFamily
                     onTapped: root.applyEdit({ timeout: 30 })
                   }
+                  TextInput {
+                    width: Style.space(44)
+                    color: root.contentForeground
+                    font.family: root.contentFontFamily
+                    font.pixelSize: Style.font.caption
+                    selectByMouse: true
+                    placeholderText: "s \u21B5"
+                    placeholderTextColor: Qt.darker(root.contentForeground, 1.8)
+                    onAccepted: root.applyTimeout(text)
+                  }
                 }
 
                 Row {
+                  visible: !root.editingUsb
                   spacing: Style.space(10)
 
                   Text {
@@ -1094,6 +1157,16 @@ Panel {
                     baseFont: root.contentFontFamily
                     onTapped: root.applyEdit({ port: 5025 })
                   }
+                  TextInput {
+                    width: Style.space(56)
+                    color: root.contentForeground
+                    font.family: root.contentFontFamily
+                    font.pixelSize: Style.font.caption
+                    selectByMouse: true
+                    placeholderText: "port \u21B5"
+                    placeholderTextColor: Qt.darker(root.contentForeground, 1.8)
+                    onAccepted: root.applyPort(text)
+                  }
                 }
 
                 Row {
@@ -1107,18 +1180,21 @@ Panel {
                     font.pixelSize: Style.font.caption
                   }
                   EditorChip {
+                    visible: !root.editingUsb
                     label: "VXI-11"
                     baseColor: root.contentForeground
                     baseFont: root.contentFontFamily
                     onTapped: root.applyEdit({ transport: "vxi11" })
                   }
                   EditorChip {
+                    visible: !root.editingUsb
                     label: "raw"
                     baseColor: root.contentForeground
                     baseFont: root.contentFontFamily
                     onTapped: root.applyEdit({ transport: "raw" })
                   }
                   EditorChip {
+                    visible: root.editingUsb
                     label: "USB"
                     baseColor: root.contentForeground
                     baseFont: root.contentFontFamily

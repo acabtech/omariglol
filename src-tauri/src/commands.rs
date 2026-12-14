@@ -718,6 +718,35 @@ pub async fn workspace_create(
     Ok(WorkspaceView::from_workspace(workspace))
 }
 
+/// Rename a workspace.
+#[tauri::command]
+pub async fn workspace_rename(
+    state: State<'_, WorkspaceState>,
+    id: String,
+    name: String,
+) -> CommandResult<WorkspaceView> {
+    let state = state.inner().clone();
+    let name = name.trim().to_string();
+    if name.is_empty() {
+        return Err(CommandError::new(
+            "invalid",
+            "workspace name cannot be empty",
+        ));
+    }
+    let workspace_id = WorkspaceId(id);
+    let mut manager = state.manager.lock().unwrap();
+    {
+        let workspace = manager.get_mut(&workspace_id).ok_or_else(no_workspace)?;
+        workspace.name = name;
+        workspace.touch();
+    }
+    manager
+        .save(&workspace_id)
+        .map_err(|e| CommandError::new("io", format!("could not save the workspace: {e}")))?;
+    let workspace = manager.get(&workspace_id).ok_or_else(no_workspace)?;
+    Ok(WorkspaceView::from_workspace(workspace))
+}
+
 /// List all saved workspaces with summary metadata.
 #[tauri::command]
 pub async fn workspace_list(
@@ -949,10 +978,10 @@ pub async fn workspace_update_instrument(
         || update.port.is_some()
         || update.clear_port
         || update.timeout_secs.is_some();
-    let (view, new_id) = {
+    let new_id = {
         let mut manager = state.manager.lock().unwrap();
         let workspace = manager.active_mut().ok_or_else(no_workspace)?;
-        let new_id = workspace.update_instrument(&id, &update).ok_or_else(|| {
+        workspace.update_instrument(&id, &update).ok_or_else(|| {
             if workspace.instrument(&id).is_some() {
                 CommandError::new(
                     "invalid",
@@ -963,11 +992,7 @@ pub async fn workspace_update_instrument(
             } else {
                 no_instrument(&id)
             }
-        })?;
-        let instrument = workspace
-            .instrument(&new_id)
-            .ok_or_else(|| no_instrument(&new_id))?;
-        (InstrumentView::from(instrument), new_id)
+        })?
     };
     // A live connection was opened with the old transport/port/timeout, so it
     // no longer matches the configuration. Close it and show the instrument as
@@ -989,6 +1014,15 @@ pub async fn workspace_update_instrument(
             }
         }
     }
+    // Build the view after the connection handling so its state is current.
+    let view = {
+        let manager = state.manager.lock().unwrap();
+        let workspace = manager.active().ok_or_else(no_workspace)?;
+        let instrument = workspace
+            .instrument(&new_id)
+            .ok_or_else(|| no_instrument(&new_id))?;
+        InstrumentView::from(instrument)
+    };
     save_active_workspace(&state)?;
     Ok(view)
 }

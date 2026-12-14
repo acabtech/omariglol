@@ -49,6 +49,7 @@ export default function WorkspaceSection() {
     clearError,
     createWorkspace,
     openWorkspace,
+    renameWorkspace,
     saveWorkspace,
     deleteWorkspace,
     connectInstrument,
@@ -58,6 +59,7 @@ export default function WorkspaceSection() {
   } = useWorkspace();
 
   const [newName, setNewName] = useState("");
+  const [renameName, setRenameName] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
@@ -108,6 +110,13 @@ export default function WorkspaceSection() {
     await createWorkspace(name);
     setNewName("");
   }, [createWorkspace, newName]);
+
+  const onRename = useCallback(async () => {
+    const name = renameName.trim();
+    if (!workspace || !name) return;
+    await renameWorkspace(workspace.id, name);
+    setRenameName("");
+  }, [workspace, renameName, renameWorkspace]);
 
   const onSave = useCallback(async () => {
     if (!workspace) return;
@@ -176,6 +185,17 @@ export default function WorkspaceSection() {
             }}
           />
         </Field>
+        <Field label="Rename workspace" htmlFor="workspace-rename">
+          <TextInput
+            id="workspace-rename"
+            placeholder={workspace?.name ?? "Active workspace name"}
+            value={renameName}
+            onChange={(event) => setRenameName(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") void onRename();
+            }}
+          />
+        </Field>
       </div>
 
       <div className="action-row">
@@ -185,6 +205,12 @@ export default function WorkspaceSection() {
           onClick={() => void onCreate()}
         >
           Create
+        </Button>
+        <Button
+          disabled={!workspace || renameName.trim() === ""}
+          onClick={() => void onRename()}
+        >
+          Rename
         </Button>
         <ConfirmButton
           confirmLabel="Confirm delete"

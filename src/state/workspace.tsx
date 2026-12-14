@@ -59,6 +59,8 @@ interface WorkspaceContextValue {
   createWorkspace: (name: string) => Promise<void>;
   /** Open a workspace by id. */
   openWorkspace: (id: string) => Promise<void>;
+  /** Rename a workspace. */
+  renameWorkspace: (id: string, name: string) => Promise<void>;
   /** Persist the active workspace to disk. */
   saveWorkspace: () => Promise<void>;
   /** Delete a workspace by id. */
@@ -252,6 +254,16 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const renameWorkspace = useCallback(async (id: string, name: string) => {
+    try {
+      const view = await api.workspaceRename(id, name);
+      setWorkspace(view);
+      setWorkspaces(await api.workspaceList());
+    } catch (err) {
+      setError(toCommandError(err));
+    }
+  }, []);
+
   const deleteWorkspace = useCallback(
     async (id: string) => {
       const name = workspaces.find((entry) => entry.id === id)?.name ?? id;
@@ -413,6 +425,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       refresh,
       createWorkspace,
       openWorkspace,
+      renameWorkspace,
       saveWorkspace,
       deleteWorkspace,
       addInstrument,
@@ -444,6 +457,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       refresh,
       createWorkspace,
       openWorkspace,
+      renameWorkspace,
       saveWorkspace,
       deleteWorkspace,
       addInstrument,

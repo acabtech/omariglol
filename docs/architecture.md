@@ -123,8 +123,8 @@ riglol benchmark [--raw|--usb] [--count N] [--command CMD] [--json] <address>
 riglol run <script.py> [args...]
 riglol driver [--raw|--usb] [--json] <address>
 riglol usb list [--json]
-riglol workspace list|create|show
-riglol measure [--workspace NAME] [--command CMD] [--json]
+riglol workspace list|create|show|use|add|edit|remove|rename|delete
+riglol measure [--workspace NAME] [--instrument ID] [--command CMD] [--json]
 riglol autoscale [--workspace NAME] [--json]
 ```
 

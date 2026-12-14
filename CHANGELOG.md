@@ -6,6 +6,13 @@ semantic versioning.
 
 ## [Unreleased]
 
+### Added
+
+- **Workspace rename** in the desktop Workspace panel (`workspace_rename`),
+  matching what the CLI already offered.
+- The Omarchy inline editor now accepts a free-form label, timeout and port in
+  addition to the preset chips.
+
 ### Fixed
 
 - The Omarchy panel's instrument removal now passes `--yes`, so the CLI's
@@ -20,6 +27,8 @@ semantic versioning.
   change instead of rewriting the workspace unchanged.
 - `Workspace.create()` in Python writes the workspace to disk immediately, and
   instrument handles read the live label instead of a cached one.
+- Re-keying an instrument now merges preset commands that already targeted the
+  new id instead of overwriting them.
 - The Omarchy documentation no longer claims Detect adds what it finds.
 
 ## [0.2.1] — 2026-12-13

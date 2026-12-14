@@ -119,7 +119,7 @@ Python scripting plus Omarchy integration.
 - [x] Parallel workspace measurement and autoscale
 - [x] Snapshot capture (PNG + measurement CSV) after measure and script runs
 
-## 0.2.0 — scripting depth
+## 0.3.0 — scripting depth
 
 - [x] Live charts in the Script mode (line, scatter, gauge)
 - [x] Multi-instrument scripts

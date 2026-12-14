@@ -281,7 +281,13 @@ impl Workspace {
     fn remap_instrument(&mut self, old: &InstrumentId, new: &InstrumentId) {
         for preset in &mut self.presets {
             if let Some(commands) = preset.commands.remove(old) {
-                preset.commands.insert(new.clone(), commands);
+                // Merge rather than overwrite: the preset may already target
+                // the new id for another reason.
+                preset
+                    .commands
+                    .entry(new.clone())
+                    .or_default()
+                    .extend(commands);
             }
         }
         for rule in &mut self.rules {
@@ -824,6 +830,7 @@ mod tests {
 
         let mut preset = Preset::new("p1", "P");
         preset.add_command(id.clone(), ":VOLT 1");
+        preset.add_command(InstrumentId::new("vxi11:192.168.1.50"), ":VOLT 2");
         workspace.add_preset(preset);
         let mut rule = Rule::new("r1", "R", id.clone(), id.clone());
         rule.action = ":INIT".to_string();
@@ -838,6 +845,7 @@ mod tests {
         assert!(workspace.instrument(&id).is_none());
         assert_eq!(workspace.instrument(&new_id).unwrap().config.port, None);
         assert!(workspace.presets[0].commands.contains_key(&new_id));
+        assert_eq!(workspace.presets[0].commands[&new_id].len(), 2);
         assert_eq!(workspace.rules[0].source, new_id);
         assert_eq!(workspace.rules[0].target, new_id);
     }

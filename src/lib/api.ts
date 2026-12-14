@@ -110,6 +110,14 @@ export function workspaceCreate(name: string): Promise<WorkspaceView> {
   return invoke<WorkspaceView>("workspace_create", { name });
 }
 
+/** Rename a workspace. */
+export function workspaceRename(
+  id: string,
+  name: string,
+): Promise<WorkspaceView> {
+  return invoke<WorkspaceView>("workspace_rename", { id, name });
+}
+
 /** List all saved workspaces. */
 export function workspaceList(): Promise<WorkspaceSummary[]> {
   return invoke<WorkspaceSummary[]>("workspace_list");

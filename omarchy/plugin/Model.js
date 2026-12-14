@@ -90,6 +90,7 @@ function addCommand(binary, workspace, instrument) {
 function editCommand(binary, workspace, instrumentId, options) {
   var opts = options || {};
   var args = [binary || "riglol", "workspace", "edit", String(instrumentId)];
+  if (opts.label !== undefined) args.push("--label", String(opts.label));
   if (opts.timeout !== undefined && opts.timeout !== null)
     args.push("--timeout", String(opts.timeout));
   if (opts.port === null) args.push("--clear-port");

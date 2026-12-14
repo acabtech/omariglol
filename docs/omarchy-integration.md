@@ -136,8 +136,9 @@ The panel has four things:
    as `--workspace` — so a scan can never change the workspace on its own;
 3. the **workspace instrument list**, with each instrument's last reading or
    error. `▷` measures just that instrument (`riglol measure --instrument`), the
-   label opens an inline editor for timeout/port/transport (`riglol workspace
-   edit`), and `×` arms a removal that a second tap on the check confirms;
+   label opens an inline editor for label/timeout/port/transport (`riglol
+   workspace edit`), and `×` arms a removal that a second tap on the check
+   confirms;
 4. a clickable **script card**: `NO SCRIPT` opens a zenity file picker, a loaded
    script runs, and `CHANGE` picks another. The selected path is written back
    to the widget's `shell.json` entry.

@@ -47,6 +47,7 @@ pub fn run() {
             commands::network_config,
             // Workspace management.
             commands::workspace_create,
+            commands::workspace_rename,
             commands::workspace_list,
             commands::workspace_open,
             commands::workspace_save,

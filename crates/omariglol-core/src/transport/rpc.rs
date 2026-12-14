@@ -397,11 +397,13 @@ fn parse_pmaplist(reader: &mut XdrReader<'_>) -> Result<Vec<PortMapping>> {
         let vers = reader.u32()?;
         let prot = reader.u32()?;
         let port = reader.u32()?;
+        let port = u16::try_from(port)
+            .map_err(|_| Error::Rpc(format!("portmapper returned invalid port {port}")))?;
         mappings.push(PortMapping {
             prog,
             vers,
             prot,
-            port: port as u16,
+            port,
         });
     }
     Ok(mappings)
@@ -434,10 +436,11 @@ pub fn pmap_getport(
     let mut reader = XdrReader::new(&reply);
     let port = reader.u32()?;
     if port == 0 {
-        Ok(None)
-    } else {
-        Ok(Some(port as u16))
+        return Ok(None);
     }
+    let port = u16::try_from(port)
+        .map_err(|_| Error::Rpc(format!("portmapper returned invalid port {port}")))?;
+    Ok(Some(port))
 }
 
 /// Ask the portmapper for its full program table (`PMAP_DUMP`).
@@ -515,7 +518,9 @@ pub fn pmap_getport_udp(
             if port == 0 {
                 Ok(None)
             } else {
-                Ok(Some(port as u16))
+                let port = u16::try_from(port)
+                    .map_err(|_| Error::Rpc(format!("portmapper returned invalid port {port}")))?;
+                Ok(Some(port))
             }
         }
         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(None),
@@ -785,6 +790,23 @@ mod tests {
         let body = xdr.into_bytes();
         let mut reader = XdrReader::new(&body);
         assert!(parse_pmaplist(&mut reader).is_err());
+    }
+
+    #[test]
+    fn test_parse_pmaplist_rejects_oversized_port() {
+        // A port above u16::MAX must be rejected rather than silently
+        // truncated to a different (wrong) port.
+        let mut xdr = Xdr::new();
+        xdr.bool(true); // one entry follows
+        xdr.u32(100_000); // prog
+        xdr.u32(2); // vers
+        xdr.u32(IPPROTO_TCP); // prot
+        xdr.u32(70_000); // port, wraps to 4464 if narrowed to u16
+        xdr.bool(false); // end of list
+        let body = xdr.into_bytes();
+        let mut reader = XdrReader::new(&body);
+        let err = parse_pmaplist(&mut reader).unwrap_err();
+        assert!(err.to_string().contains("invalid port 70000"));
     }
 
     #[test]

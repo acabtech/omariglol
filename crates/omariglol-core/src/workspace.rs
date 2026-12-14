@@ -157,9 +157,12 @@ impl Workspace {
         if self.instruments.len() == before {
             return false;
         }
-        // Drop presets, rules and triggers that reference the removed instrument.
-        self.presets
-            .retain(|preset| !preset.commands.contains_key(id));
+        // Presets carry commands for several instruments, so remove only the
+        // deleted instrument's entry and drop presets left with no commands.
+        for preset in &mut self.presets {
+            preset.commands.remove(id);
+        }
+        self.presets.retain(|preset| !preset.commands.is_empty());
         self.rules
             .retain(|rule| &rule.source != id && &rule.target != id);
         self.triggers
@@ -472,6 +475,23 @@ mod tests {
         assert!(workspace.presets.is_empty());
         assert!(workspace.rules.is_empty());
         assert!(workspace.triggers.is_empty());
+    }
+
+    #[test]
+    fn test_remove_instrument_keeps_multi_instrument_presets() {
+        let mut workspace = Workspace::new("Test");
+        let a = workspace.add_instrument(device("192.168.1.50"));
+        let b = workspace.add_instrument(device("192.168.1.51"));
+
+        let mut preset = Preset::new("p1", "P");
+        preset.add_command(a.clone(), ":VOLT 1");
+        preset.add_command(b.clone(), ":FREQ 1");
+        workspace.add_preset(preset);
+
+        workspace.remove_instrument(&a);
+        assert_eq!(workspace.presets.len(), 1);
+        assert!(workspace.presets[0].commands.contains_key(&b));
+        assert!(!workspace.presets[0].commands.contains_key(&a));
     }
 
     #[test]

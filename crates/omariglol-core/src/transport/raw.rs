@@ -149,6 +149,18 @@ impl ScpiTransport for RawTransport {
                         "raw socket closed before a response was received",
                     )));
                 }
+                // A truncated definite-length IEEE-488.2 block header (`#9`
+                // received but the length digits never arrived) must error out
+                // rather than be handed back as a "line", which would corrupt
+                // binary reads with a partial header.
+                if self.pending.first() == Some(&b'#')
+                    && matches!(self.pending.get(1), Some(d) if (b'1'..=b'9').contains(d))
+                {
+                    return Err(Error::Io(std::io::Error::new(
+                        ErrorKind::UnexpectedEof,
+                        "raw socket closed mid IEEE-488.2 block header",
+                    )));
+                }
                 let mut line = std::mem::take(&mut self.pending);
                 if line.last() == Some(&b'\r') {
                     line.pop();
@@ -254,6 +266,25 @@ mod tests {
         });
         let mut transport = connect_to(addr);
         assert_eq!(transport.receive().unwrap(), b"hello");
+        let _ = handle.join();
+    }
+
+    #[test]
+    fn test_raw_receive_truncated_block_header_is_eof() {
+        // The peer sends a definite-length block header prefix (`#9`) but
+        // closes before the length digits arrive: that must surface as EOF,
+        // not as a partial "line" response.
+        let (addr, handle) = spawn_server(|mut s| {
+            let _ = s.write_all(b"#9");
+            let _ = s.flush();
+            thread::sleep(Duration::from_millis(200));
+        });
+        let mut transport = connect_to(addr);
+        let err = transport.receive().unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("closed mid IEEE-488.2 block header")
+        );
         let _ = handle.join();
     }
 

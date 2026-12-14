@@ -3,7 +3,9 @@
  *
  * Opens a raw sample file as a capture source, streams it through the bounded
  * capture session (progress arrives as `capture:progress` events) and shows
- * the downsampled result in the Omawave canvas.
+ * the downsampled result in the Omawave canvas. The view window (`start..end`)
+ * is what zooming and panning change: the canvas re-renders that window from
+ * the same file, so zooming reveals real samples instead of stretching pixels.
  */
 
 import { useCallback, useEffect, useState } from "react";
@@ -16,11 +18,25 @@ import * as api from "@/lib/api";
 import { toCommandError } from "@/lib/api";
 import type { CaptureProgress, CommandError, DigitalRender } from "@/lib/types";
 
+/** One opened sample file; re-renders reuse it. */
+interface CaptureInput {
+  path: string;
+  channels: number;
+  sampleRate: number;
+}
+
+/** The smallest window zooming will go to, in samples. */
+const MIN_WINDOW = 16;
+
 export default function OmawaveSection() {
   const [path, setPath] = useState("");
   const [channels, setChannels] = useState(8);
   const [sampleRate, setSampleRate] = useState(1_000_000);
   const [width, setWidth] = useState(800);
+
+  const [capture, setCapture] = useState<CaptureInput | null>(null);
+  const [view, setView] = useState<{ start: number; end: number } | null>(null);
+  const [trigger, setTrigger] = useState<number | null>(null);
   const [render, setRender] = useState<DigitalRender | null>(null);
   const [cursor, setCursor] = useState<number | null>(null);
   const [progress, setProgress] = useState<CaptureProgress | null>(null);
@@ -42,30 +58,93 @@ export default function OmawaveSection() {
     };
   }, []);
 
-  const load = useCallback(async () => {
+  // One debounced render per window/trigger/width change. The first render
+  // (capture just set, view null) establishes the full window.
+  useEffect(() => {
+    if (!capture) return;
+    const timer = setTimeout(() => {
+      setBusy(true);
+      void (async () => {
+        try {
+          const next = await api.captureRenderFile({
+            path: capture.path,
+            channels: capture.channels,
+            sample_rate_hz: capture.sampleRate,
+            width,
+            start: view?.start,
+            end: view?.end,
+            trigger: trigger ?? undefined,
+          });
+          setRender(next);
+          setView(
+            (current) =>
+              current ?? {
+                start: next.start,
+                end: Math.max(next.start + 1, next.end),
+              },
+          );
+        } catch (err) {
+          setError(toCommandError(err));
+        } finally {
+          setBusy(false);
+        }
+      })();
+    }, 60);
+    return () => clearTimeout(timer);
+  }, [capture, view, trigger, width]);
+
+  const load = useCallback(() => {
     const file = path.trim();
     if (!file) return;
-    setBusy(true);
     setError(null);
     setRender(null);
+    setView(null);
+    setTrigger(null);
     setCursor(null);
     setProgress(null);
-    try {
-      setRender(
-        await api.captureRenderFile({
-          path: file,
-          channels,
-          sample_rate_hz: sampleRate,
-          width,
-        }),
-      );
-    } catch (err) {
-      setError(toCommandError(err));
-    } finally {
-      setBusy(false);
-    }
-  }, [path, channels, sampleRate, width]);
+    setCapture({ path: file, channels, sampleRate });
+  }, [path, channels, sampleRate]);
 
+  const zoom = useCallback(
+    (factor: number, anchor?: number) => {
+      setView((current) => {
+        if (!current || !render || render.samples === 0) return current;
+        const span = current.end - current.start;
+        const at = anchor ?? Math.round((current.start + current.end) / 2);
+        const nextSpan = Math.max(
+          MIN_WINDOW,
+          Math.min(render.samples, Math.round(span * factor)),
+        );
+        const fraction = span > 0 ? (at - current.start) / span : 0.5;
+        let start = Math.round(at - fraction * nextSpan);
+        start = Math.max(0, Math.min(start, render.samples - nextSpan));
+        return { start, end: start + nextSpan };
+      });
+    },
+    [render],
+  );
+
+  const pan = useCallback(
+    (delta: number) => {
+      setView((current) => {
+        if (!current || !render) return current;
+        const span = current.end - current.start;
+        const start = Math.max(
+          0,
+          Math.min(current.start + delta, render.samples - span),
+        );
+        return { start, end: start + span };
+      });
+    },
+    [render],
+  );
+
+  const fit = useCallback(() => {
+    if (render) setView({ start: 0, end: render.samples });
+  }, [render]);
+
+  const span = view ? view.end - view.start : 0;
+  const step = Math.max(1, Math.round(span / 4));
   const percent =
     progress && progress.total
       ? Math.min(100, Math.round((progress.samples / progress.total) * 100))
@@ -79,7 +158,7 @@ export default function OmawaveSection() {
       actions={
         <Button
           variant="primary"
-          onClick={() => void load()}
+          onClick={load}
           disabled={busy || !path.trim()}
         >
           {busy ? "Capturing…" : "Render"}
@@ -128,6 +207,38 @@ export default function OmawaveSection() {
         </Field>
       </div>
 
+      <div className="omawave__toolbar">
+        <Button onClick={() => zoom(0.5)} disabled={!render}>
+          Zoom in
+        </Button>
+        <Button onClick={() => zoom(2)} disabled={!render}>
+          Zoom out
+        </Button>
+        <Button onClick={fit} disabled={!render}>
+          Fit
+        </Button>
+        <Button onClick={() => pan(-step)} disabled={!render}>
+          ◀ Pan
+        </Button>
+        <Button onClick={() => pan(step)} disabled={!render}>
+          Pan ▶
+        </Button>
+        <Button
+          onClick={() => setTrigger(cursor)}
+          disabled={cursor === null}
+        >
+          Trigger at cursor
+        </Button>
+        <Button onClick={() => setTrigger(null)} disabled={trigger === null}>
+          Clear trigger
+        </Button>
+        {view && render && (
+          <span className="panel__count mono">
+            {view.start}–{view.end} of {render.samples}
+          </span>
+        )}
+      </div>
+
       {progress && (
         <div className="omawave__progress">
           <ProgressBar
@@ -142,7 +253,13 @@ export default function OmawaveSection() {
         </div>
       )}
 
-      <Omawave render={render} cursor={cursor} onCursor={setCursor} />
+      <Omawave
+        render={render}
+        cursor={cursor}
+        onCursor={setCursor}
+        onZoom={zoom}
+        onPan={pan}
+      />
     </Section>
   );
 }

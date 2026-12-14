@@ -691,11 +691,30 @@ impl DigitalWaveform {
     /// visible band (`high && low`) instead of aliasing to one level. `width`
     /// is clamped to `1..=samples`; an empty waveform renders no columns.
     pub fn render(&self, width: usize) -> DigitalRender {
+        self.render_window(0, self.samples, width, None)
+    }
+
+    /// Render the sample window `start..end` into `width` columns.
+    ///
+    /// This is the zoom/pan primitive: the window is clamped to the capture,
+    /// `width` to the window length, and an optional `trigger` sample index is
+    /// carried through so the view can mark it. `DigitalRender::samples` stays
+    /// the total capture length, and `start`/`end` describe the window.
+    pub fn render_window(
+        &self,
+        start: usize,
+        end: usize,
+        width: usize,
+        trigger: Option<usize>,
+    ) -> DigitalRender {
         if self.samples == 0 {
             return DigitalRender {
                 sample_rate_hz: self.sample_rate_hz,
                 samples: 0,
+                start: 0,
+                end: 0,
                 width: 0,
+                trigger,
                 traces: self
                     .traces
                     .iter()
@@ -706,7 +725,10 @@ impl DigitalWaveform {
                     .collect(),
             };
         }
-        let width = width.clamp(1, self.samples);
+        let start = start.min(self.samples - 1);
+        let end = end.clamp(start + 1, self.samples);
+        let span = end - start;
+        let width = width.clamp(1, span);
         let mut traces: Vec<RenderTrace> = self
             .traces
             .iter()
@@ -722,8 +744,8 @@ impl DigitalWaveform {
             })
             .collect();
         for (trace_index, trace) in self.traces.iter().enumerate() {
-            for sample in 0..self.samples {
-                let column = sample * width / self.samples;
+            for sample in start..end {
+                let column = (sample - start) * width / span;
                 let cell = &mut traces[trace_index].columns[column];
                 if trace.get(sample).unwrap_or(false) {
                     cell.high = true;
@@ -735,7 +757,10 @@ impl DigitalWaveform {
         DigitalRender {
             sample_rate_hz: self.sample_rate_hz,
             samples: self.samples,
+            start,
+            end,
             width,
+            trigger,
             traces,
         }
     }
@@ -781,12 +806,33 @@ pub struct RenderTrace {
 pub struct DigitalRender {
     /// Sample rate in hertz.
     pub sample_rate_hz: u32,
-    /// Samples the render was made from.
+    /// Total samples in the capture (not just the rendered window).
     pub samples: usize,
+    /// First sample shown (`0` for a full render).
+    #[serde(default)]
+    pub start: usize,
+    /// One past the last sample shown (`samples` for a full render).
+    #[serde(default)]
+    pub end: usize,
     /// Columns per trace.
     pub width: usize,
+    /// Trigger sample index, when the capture has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<usize>,
     /// One trace per channel.
     pub traces: Vec<RenderTrace>,
+}
+
+impl DigitalRender {
+    /// Samples covered by the window.
+    pub fn window(&self) -> usize {
+        self.end.saturating_sub(self.start)
+    }
+
+    /// True when `sample` is inside the rendered window.
+    pub fn contains(&self, sample: usize) -> bool {
+        sample >= self.start && sample < self.end
+    }
 }
 
 #[cfg(test)]
@@ -1283,5 +1329,51 @@ mod tests {
         let json = serde_json::to_string(&render).unwrap();
         let back: DigitalRender = serde_json::from_str(&json).unwrap();
         assert_eq!(back, render);
+    }
+
+    #[test]
+    fn test_render_window_shows_a_subrange() {
+        // ch0: 0,1,0,1,0,1,0,1
+        let waveform = DigitalWaveform::from_interleaved(
+            &[0b00, 0b01, 0b00, 0b01, 0b00, 0b01, 0b00, 0b01],
+            1000,
+            1,
+            16,
+        );
+        let render = waveform.render_window(2, 6, 4, Some(3));
+        assert_eq!(render.start, 2);
+        assert_eq!(render.end, 6);
+        assert_eq!(render.samples, 8);
+        assert_eq!(render.window(), 4);
+        assert_eq!(render.width, 4);
+        assert_eq!(render.trigger, Some(3));
+        assert!(render.contains(3));
+        assert!(!render.contains(6));
+        // Samples 2..6 are 0,1,0,1: one column each.
+        assert_eq!(
+            render.traces[0]
+                .columns
+                .iter()
+                .map(RenderColumn::level)
+                .collect::<Vec<_>>(),
+            vec![Some(false), Some(true), Some(false), Some(true)]
+        );
+    }
+
+    #[test]
+    fn test_render_window_clamps() {
+        let waveform = DigitalWaveform::from_interleaved(&[0b01, 0b01, 0b01, 0b01], 1000, 1, 16);
+        // A start past the end is pulled to the last sample.
+        let render = waveform.render_window(99, 99, 10, None);
+        assert_eq!((render.start, render.end), (3, 4));
+        // More columns than the window: one column per sample.
+        assert_eq!(waveform.render_window(0, 2, 99, None).width, 2);
+        // Zero columns still yields one.
+        assert_eq!(waveform.render_window(0, 4, 0, None).width, 1);
+        // An empty capture keeps its traces but has no window.
+        let empty = DigitalWaveform::new(1000, 2, 8);
+        let render = empty.render_window(0, 4, 8, Some(1));
+        assert_eq!((render.start, render.end, render.width), (0, 0, 0));
+        assert_eq!(render.traces.len(), 2);
     }
 }

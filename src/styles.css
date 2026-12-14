@@ -772,3 +772,10 @@ th { color: var(--om-ui-text-muted); font-weight: 600; font-size: 12px; }
     grid-template-columns: 1fr;
   }
 }
+.omawave__toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--om-ui-space-2);
+  margin-bottom: var(--om-ui-space-3);
+}

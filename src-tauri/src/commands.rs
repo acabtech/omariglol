@@ -2093,6 +2093,15 @@ pub struct CaptureFileRequest {
     /// Optional cap on kept samples (defaults to the model's bound).
     #[serde(default)]
     pub max_samples: Option<usize>,
+    /// First sample of the view window (defaults to the whole capture).
+    #[serde(default)]
+    pub start: Option<usize>,
+    /// One past the last sample of the view window.
+    #[serde(default)]
+    pub end: Option<usize>,
+    /// Trigger sample to mark in the view, when known.
+    #[serde(default)]
+    pub trigger: Option<usize>,
 }
 
 /// Progress while streaming a capture file.
@@ -2132,7 +2141,13 @@ pub async fn capture_render_file(
             );
         }
         let waveform = session.finish()?;
-        Ok(waveform.render(request.width))
+        let samples = waveform.len();
+        Ok(waveform.render_window(
+            request.start.unwrap_or(0),
+            request.end.unwrap_or(samples),
+            request.width,
+            request.trigger,
+        ))
     })
     .await
     .map_err(join_error)?

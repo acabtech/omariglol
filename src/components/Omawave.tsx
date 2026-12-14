@@ -3,10 +3,13 @@
  *
  * Draws a downsampled `DigitalRender` on a canvas: one row per channel, a
  * high/low band per column (a filled band marks an edge inside that column),
- * a time ruler derived from the sample rate, and a click-to-place cursor.
+ * a time ruler, the trigger marker and a cursor. It is a pure view: the
+ * capture controls and the view window live in `OmawaveSection`, and the
+ * cursor is owned by the caller.
  *
- * It is a pure view: the capture controls live in `OmawaveSection`, and the
- * cursor is owned by the caller so other views can share it later.
+ * The render already covers a sample window (`start..end`), so zooming and
+ * panning only change that window; the canvas maps absolute sample indices
+ * onto it.
  */
 
 import { useCallback, useEffect, useRef } from "react";
@@ -20,6 +23,10 @@ export interface OmawaveProps {
   cursor: number | null;
   /** Called with the clicked sample index (or null left of the gutter). */
   onCursor: (sample: number | null) => void;
+  /** Called on wheel zoom with a factor and the absolute anchor sample. */
+  onZoom?: (factor: number, anchor: number) => void;
+  /** Called while dragging with a signed sample delta. */
+  onPan?: (delta: number) => void;
 }
 
 /** Left gutter for channel labels. */
@@ -31,7 +38,7 @@ const RULER = 22;
 /** Minimum row height per channel. */
 const ROW = 26;
 
-/** A short time label for a fraction of the capture. */
+/** A short time label. */
 function formatTime(seconds: number): string {
   if (seconds === 0) return "0";
   if (seconds >= 1) return `${seconds.toFixed(2)} s`;
@@ -40,8 +47,15 @@ function formatTime(seconds: number): string {
   return `${(seconds * 1e9).toFixed(0)} ns`;
 }
 
-export function Omawave({ render, cursor, onCursor }: OmawaveProps) {
+export function Omawave({
+  render,
+  cursor,
+  onCursor,
+  onZoom,
+  onPan,
+}: OmawaveProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const dragRef = useRef<{ x: number; moved: boolean } | null>(null);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -66,6 +80,7 @@ export function Omawave({ render, cursor, onCursor }: OmawaveProps) {
     const muted = css("--om-ui-text-muted", "#8a8f98");
     const primary = css("--om-ui-text-primary", "#e6e6e6");
     const accent = css("--om-ui-accent", "#7aa2f7");
+    const warn = css("--om-ui-status-warn", "#e0af68");
     const grid = css("--om-ui-border-subtle", "#33363b");
 
     ctx.clearRect(0, 0, width, height);
@@ -81,9 +96,13 @@ export function Omawave({ render, cursor, onCursor }: OmawaveProps) {
       return;
     }
 
-    const duration = render.sample_rate_hz > 0 ? render.samples / render.sample_rate_hz : 0;
+    const span = render.end - render.start;
+    if (span <= 0) return;
+    const rate = render.sample_rate_hz;
+    const xFor = (sample: number) =>
+      left + ((sample - render.start) / span) * plotWidth;
 
-    // Time ruler and column grid.
+    // Time ruler and column grid, labelled with absolute capture time.
     ctx.font = "10px monospace";
     ctx.fillStyle = muted;
     const ticks = 5;
@@ -95,8 +114,12 @@ export function Omawave({ render, cursor, onCursor }: OmawaveProps) {
       ctx.moveTo(x, top);
       ctx.lineTo(x, top + plotHeight);
       ctx.stroke();
-      const label = formatTime(fraction * duration);
-      ctx.fillText(label, Math.min(x + 2, width - 48), height - 6);
+      const sample = render.start + fraction * span;
+      ctx.fillText(
+        formatTime(rate > 0 ? sample / rate : 0),
+        Math.min(x + 2, width - 48),
+        height - 6,
+      );
     }
 
     // One row per channel.
@@ -126,9 +149,29 @@ export function Omawave({ render, cursor, onCursor }: OmawaveProps) {
       }
     }
 
+    // Trigger marker.
+    if (
+      render.trigger !== undefined &&
+      render.trigger !== null &&
+      render.trigger >= render.start &&
+      render.trigger < render.end
+    ) {
+      const x = xFor(render.trigger);
+      ctx.strokeStyle = warn;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.moveTo(x, top);
+      ctx.lineTo(x, top + plotHeight);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = warn;
+      ctx.font = "10px monospace";
+      ctx.fillText("T", Math.min(x + 2, width - 12), top + 10);
+    }
+
     // Cursor.
-    if (cursor !== null && cursor < render.samples) {
-      const x = left + (cursor / render.samples) * plotWidth;
+    if (cursor !== null && cursor >= render.start && cursor < render.end) {
+      const x = xFor(cursor);
       ctx.strokeStyle = accent;
       ctx.lineWidth = 1;
       ctx.beginPath();
@@ -137,30 +180,86 @@ export function Omawave({ render, cursor, onCursor }: OmawaveProps) {
       ctx.stroke();
       ctx.fillStyle = accent;
       ctx.font = "10px monospace";
-      const label = `${cursor} · ${formatTime(
-        render.sample_rate_hz > 0 ? cursor / render.sample_rate_hz : 0,
-      )}`;
+      const label = `${cursor} · ${formatTime(rate > 0 ? cursor / rate : 0)}`;
       ctx.fillText(label, Math.min(x + 3, width - 90), top + 10);
     }
   }, [render, cursor]);
 
-  const onClick = useCallback(
-    (event: React.MouseEvent<HTMLCanvasElement>) => {
+  // Wheel zoom needs a non-passive native listener to prevent scrolling.
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !onZoom || !render || render.samples === 0) return;
+    const handler = (event: WheelEvent) => {
+      event.preventDefault();
+      const rect = canvas.getBoundingClientRect();
+      const plotWidth = Math.max(1, rect.width - GUTTER - PADDING);
+      const fraction = Math.min(
+        1,
+        Math.max(0, (event.clientX - rect.left - GUTTER) / plotWidth),
+      );
+      const anchor = Math.round(
+        render.start + fraction * (render.end - render.start),
+      );
+      onZoom(event.deltaY < 0 ? 0.5 : 2, anchor);
+    };
+    canvas.addEventListener("wheel", handler, { passive: false });
+    return () => canvas.removeEventListener("wheel", handler);
+  }, [render, onZoom]);
+
+  const placeCursor = useCallback(
+    (clientX: number) => {
       if (!render || render.samples === 0) return;
       const canvas = canvasRef.current;
       if (!canvas) return;
       const rect = canvas.getBoundingClientRect();
-      const left = GUTTER;
-      const plotWidth = Math.max(1, rect.width - left - PADDING);
-      const x = event.clientX - rect.left;
-      if (x < left) {
+      const plotWidth = Math.max(1, rect.width - GUTTER - PADDING);
+      const x = clientX - rect.left;
+      if (x < GUTTER) {
         onCursor(null);
         return;
       }
-      const fraction = Math.min(1, (x - left) / plotWidth);
-      onCursor(Math.min(render.samples - 1, Math.round(fraction * render.samples)));
+      const fraction = Math.min(1, Math.max(0, (x - GUTTER) / plotWidth));
+      const span = render.end - render.start;
+      const sample = Math.min(
+        render.end - 1,
+        render.start + Math.round(fraction * span),
+      );
+      onCursor(sample);
     },
     [render, onCursor],
+  );
+
+  const onMouseDown = useCallback(
+    (event: React.MouseEvent<HTMLCanvasElement>) => {
+      dragRef.current = { x: event.clientX, moved: false };
+    },
+    [],
+  );
+
+  const onMouseMove = useCallback(
+    (event: React.MouseEvent<HTMLCanvasElement>) => {
+      const drag = dragRef.current;
+      if (!drag || !render || !onPan) return;
+      const dx = event.clientX - drag.x;
+      if (Math.abs(dx) < 3) return;
+      const rect = event.currentTarget.getBoundingClientRect();
+      const plotWidth = Math.max(1, rect.width - GUTTER - PADDING);
+      const span = render.end - render.start;
+      drag.moved = true;
+      drag.x = event.clientX;
+      // Dragging right pulls earlier samples into view.
+      onPan(-Math.round((dx / plotWidth) * span));
+    },
+    [render, onPan],
+  );
+
+  const onMouseUp = useCallback(
+    (event: React.MouseEvent<HTMLCanvasElement>) => {
+      const drag = dragRef.current;
+      dragRef.current = null;
+      if (!drag?.moved) placeCursor(event.clientX);
+    },
+    [placeCursor],
   );
 
   return (
@@ -169,7 +268,12 @@ export function Omawave({ render, cursor, onCursor }: OmawaveProps) {
       className="omawave"
       role="img"
       aria-label="Digital waveform view"
-      onClick={onClick}
+      onMouseDown={onMouseDown}
+      onMouseMove={onMouseMove}
+      onMouseUp={onMouseUp}
+      onMouseLeave={() => {
+        dragRef.current = null;
+      }}
     />
   );
 }

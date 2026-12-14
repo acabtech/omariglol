@@ -461,6 +461,11 @@ export interface CaptureFileRequest {
   sample_rate_hz: number;
   width: number;
   max_samples?: number;
+  /** View window (defaults to the whole capture). */
+  start?: number;
+  end?: number;
+  /** Trigger sample to mark. */
+  trigger?: number;
 }
 
 /**

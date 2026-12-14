@@ -287,8 +287,15 @@ export interface RenderTrace {
 /** A downsampled digital waveform ready to draw. */
 export interface DigitalRender {
   sample_rate_hz: number;
+  /** Total samples in the capture, not just the window. */
   samples: number;
+  /** First sample of the rendered window. */
+  start: number;
+  /** One past the last sample of the rendered window. */
+  end: number;
   width: number;
+  /** Trigger sample marker, when known. */
+  trigger?: number | null;
   traces: RenderTrace[];
 }
 

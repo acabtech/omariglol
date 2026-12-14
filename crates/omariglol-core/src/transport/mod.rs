@@ -1,5 +1,6 @@
 //! Transport abstraction shared by the CLI, the GUI and the shell plugin.
 
+pub mod hislip;
 pub mod raw;
 pub mod rpc;
 pub mod vxi11;
@@ -128,6 +129,7 @@ pub fn open(target: &Target) -> Result<Box<dyn ScpiTransport>> {
     match target.transport {
         Transport::Vxi11 => Ok(Box::new(vxi11::Vxi11Transport::connect(target)?)),
         Transport::Raw => Ok(Box::new(raw::RawTransport::connect(target)?)),
+        Transport::HiSlip => Ok(Box::new(hislip::HiSlipTransport::connect(target)?)),
         Transport::Usb => Ok(Box::new(crate::usb::usbtmc::UsbTmcTransport::connect(
             target,
         )?)),

@@ -16,7 +16,7 @@ export type DiscoveryMethod =
   | "manual";
 
 /** Which transport to use. Mirrors `Transport` in Rust. */
-export type Transport = "vxi11" | "raw" | "usb";
+export type Transport = "vxi11" | "raw" | "hislip" | "usb";
 
 /** The connection lifecycle state of an instrument. */
 export type InstrumentState =

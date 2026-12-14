@@ -67,7 +67,7 @@ The CLI mirrors `lxi-tools`, with Python in place of Lua:
 | Command | Status | Notes |
 | --- | --- | --- |
 | `riglol discover` | implemented | VXI-11 broadcast, non-disruptive UDP portmapper detection, mDNS/DNS-SD, subnet scan, USB enumeration, TTL cache, `--json`, `--add`, `--no-usb` |
-| `riglol scpi` | implemented | VXI-11, `--raw` or `--usb` (USBTMC), hex output, interactive mode |
+| `riglol scpi` | implemented | VXI-11, `--raw`, `--hislip` (IVI-6.1) or `--usb` (USBTMC), hex output, interactive mode |
 | `riglol screenshot` | implemented | IEEE-488.2 block capture, per-vendor profiles, `--command` override, `--usb`, automatic VXI-11 fallback when raw SCPI is unavailable |
 | `riglol screenshot-diff` | implemented | Compare two screenshots (PNG/BMP/JPEG), per-channel threshold, rendered diff PNG, `--json`, `--fail-on-diff` |
 | `riglol capture` | implemented | Full-memory waveform capture with DS1054Z RAW chunk stitching; writes NumPy `.npy` + JSON metadata, or CSV; `--usb`, `--raw`, `--source`, `--mode`, `--data-format` |
@@ -231,11 +231,11 @@ the `daq` driver kind in `riglol usb list`.
 ## Roadmap
 
 - **0.2.x** — the feature set above; the current release is 0.2.1.
-- **0.3.0** — scripting depth: a saved snippet library and a headless daemon so
-  scripts can share one instrument connection. Live charts, CSV logging and
-  multi-instrument workspace scripts have already landed.
-- **Later** — a broader instrument profile database, screenshot diffing, LXI
-  event/`*SRQ` subscription and HiSLIP.
+- **0.3.0** — scripting depth: the saved snippet library (CLI and desktop) and
+  the headless daemon that shares instrument connections have landed; the
+  desktop daemon surface remains.
+- **Later** — a broader instrument profile database and LXI event/`*SRQ`
+  subscription.
 
 ## License
 

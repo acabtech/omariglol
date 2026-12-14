@@ -8,6 +8,13 @@ semantic versioning.
 
 ### Added
 
+- **HiSLIP transport** (IVI-6.1, synchronized mode): `Transport::HiSlip` and
+  `--hislip` on the SCPI-facing CLI commands, a handshake over the synchronous
+  and asynchronous channels, `Data`/`DataEnd` message reassembly with the
+  `MessageID` counter, and clear refusals for overlapped, mandatory-encryption
+  and TLS-required servers. Tested against an in-process fake HiSLIP server
+  (handshake, multi-chunk and binary responses, writes, refusals, malformed
+  headers).
 - **Screenshot diffing** for regression runs: `riglol screenshot-diff before
   after [--threshold N] [--output diff.png] [--json] [--fail-on-diff]` decodes
   PNG/BMP/JPEG, compares pixel by pixel and reports the changed count,

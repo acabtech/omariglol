@@ -320,6 +320,7 @@ export default function DiscoverySection() {
             >
               <option value="vxi11">vxi11</option>
               <option value="raw">raw</option>
+              <option value="hislip">hislip</option>
               <option value="usb">usb</option>
             </Select>
           </Field>

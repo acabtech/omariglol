@@ -182,6 +182,10 @@ pub struct DriverArgs {
     #[arg(long, conflicts_with = "raw")]
     pub usb: bool,
 
+    /// Use HiSLIP (IVI-6.1) on port 4880.
+    #[arg(long, conflicts_with_all = ["raw", "usb"])]
+    pub hislip: bool,
+
     /// Override the port.
     #[arg(long, value_name = "PORT")]
     pub port: Option<u16>,
@@ -279,6 +283,10 @@ pub enum WorkspaceCommand {
         #[arg(long, conflicts_with = "raw")]
         usb: bool,
 
+        /// Talk to the instrument over HiSLIP (IVI-6.1).
+        #[arg(long, conflicts_with_all = ["raw", "usb"])]
+        hislip: bool,
+
         /// Override the port.
         #[arg(long, value_name = "PORT")]
         port: Option<u16>,
@@ -328,6 +336,10 @@ pub enum WorkspaceCommand {
         /// Switch the instrument to USB (USBTMC).
         #[arg(long, conflicts_with_all = ["vxi11", "raw"])]
         usb: bool,
+
+        /// Switch the instrument to HiSLIP (IVI-6.1).
+        #[arg(long, conflicts_with_all = ["vxi11", "raw", "usb"])]
+        hislip: bool,
 
         /// Override the port.
         #[arg(long, value_name = "PORT")]
@@ -387,6 +399,10 @@ pub struct ScpiArgs {
     #[arg(long, conflicts_with = "raw")]
     pub usb: bool,
 
+    /// Use HiSLIP (IVI-6.1) on port 4880.
+    #[arg(long, conflicts_with_all = ["raw", "usb"])]
+    pub hislip: bool,
+
     /// Override the port.
     #[arg(long, value_name = "PORT")]
     pub port: Option<u16>,
@@ -421,6 +437,10 @@ pub struct ScreenshotArgs {
     /// Capture from a USB (USBTMC) instrument.
     #[arg(long, conflicts_with_all = ["raw", "vxi11"])]
     pub usb: bool,
+
+    /// Capture over HiSLIP (IVI-6.1) on port 4880.
+    #[arg(long, conflicts_with_all = ["raw", "vxi11", "usb"])]
+    pub hislip: bool,
 
     /// Override the port (e.g. 5555 for Rigol's raw SCPI socket).
     #[arg(long, value_name = "PORT")]
@@ -522,6 +542,10 @@ pub struct CaptureArgs {
     #[arg(long, conflicts_with = "raw")]
     pub usb: bool,
 
+    /// Use HiSLIP (IVI-6.1) on port 4880.
+    #[arg(long, conflicts_with_all = ["raw", "usb"])]
+    pub hislip: bool,
+
     /// Override the port.
     #[arg(long, value_name = "PORT")]
     pub port: Option<u16>,
@@ -608,6 +632,10 @@ pub struct BenchmarkArgs {
     /// Talk to a USB (USBTMC) instrument; the address is `usb:VVVV:PPPP[:SERIAL]`.
     #[arg(long, conflicts_with = "raw")]
     pub usb: bool,
+
+    /// Use HiSLIP (IVI-6.1) on port 4880.
+    #[arg(long, conflicts_with_all = ["raw", "usb"])]
+    pub hislip: bool,
 
     /// Override the port (e.g. 5555 for Rigol's raw SCPI socket).
     #[arg(long, value_name = "PORT")]
@@ -978,7 +1006,7 @@ fn print_table(headers: &[&str], rows: &[Vec<String>]) {
 fn cmd_scpi(args: ScpiArgs) -> anyhow::Result<()> {
     let mut session = open_session(
         &args.address,
-        select_transport(&args.address, args.raw, args.usb),
+        select_transport(&args.address, args.raw, args.usb, args.hislip),
         args.port,
         args.timeout,
     )?;
@@ -998,9 +1026,11 @@ fn cmd_scpi(args: ScpiArgs) -> anyhow::Result<()> {
 ///
 /// A `usb:...` address is enough on its own: requiring `--usb` as well was
 /// pure ceremony. An explicit `--raw` still wins over the prefix inference.
-fn select_transport(address: &str, raw: bool, usb: bool) -> Transport {
+fn select_transport(address: &str, raw: bool, usb: bool, hislip: bool) -> Transport {
     if usb || (!raw && address.trim_start().starts_with("usb:")) {
         Transport::Usb
+    } else if hislip {
+        Transport::HiSlip
     } else if raw {
         Transport::Raw
     } else {
@@ -1233,7 +1263,7 @@ fn cmd_screenshot_diff(args: ScreenshotDiffArgs) -> anyhow::Result<()> {
 fn cmd_capture(args: CaptureArgs) -> anyhow::Result<()> {
     let mut session = open_session(
         &args.address,
-        select_transport(&args.address, args.raw, args.usb),
+        select_transport(&args.address, args.raw, args.usb, args.hislip),
         args.port,
         args.timeout,
     )?;
@@ -1302,7 +1332,7 @@ fn cmd_capture(args: CaptureArgs) -> anyhow::Result<()> {
 // ---------------------------------------------------------------------------
 
 fn cmd_benchmark(args: BenchmarkArgs) -> anyhow::Result<()> {
-    let transport_kind = select_transport(&args.address, args.raw, args.usb);
+    let transport_kind = select_transport(&args.address, args.raw, args.usb, args.hislip);
     let device = Device::from_address(&args.address, transport_kind)?;
     let mut target =
         Target::from_device(&device, transport_kind).with_timeout(Duration::from_secs(3));
@@ -1405,6 +1435,10 @@ pub enum DaemonCommand {
         /// Open the address over USBTMC.
         #[arg(long, conflicts_with = "raw")]
         usb: bool,
+
+        /// Open the address over HiSLIP (IVI-6.1).
+        #[arg(long, conflicts_with_all = ["raw", "usb"])]
+        hislip: bool,
 
         /// Override the port.
         #[arg(long, value_name = "PORT")]
@@ -1519,6 +1553,7 @@ fn cmd_daemon(args: DaemonArgs) -> anyhow::Result<()> {
             commands,
             raw,
             usb,
+            hislip,
             port,
             timeout,
             hex,
@@ -1526,6 +1561,8 @@ fn cmd_daemon(args: DaemonArgs) -> anyhow::Result<()> {
             let mut client = DaemonClient::connect(&socket)?;
             let transport = if usb {
                 Some("usb")
+            } else if hislip {
+                Some("hislip")
             } else if raw {
                 Some("raw")
             } else {
@@ -1810,7 +1847,7 @@ fn cmd_snippet(args: SnippetArgs) -> anyhow::Result<()> {
 fn cmd_driver(args: DriverArgs) -> anyhow::Result<()> {
     let mut session = open_session(
         &args.address,
-        select_transport(&args.address, args.raw, args.usb),
+        select_transport(&args.address, args.raw, args.usb, args.hislip),
         args.port,
         args.timeout,
     )?;
@@ -2224,17 +2261,18 @@ fn cmd_workspace(args: WorkspaceArgs) -> anyhow::Result<()> {
             address,
             raw,
             usb,
+            hislip,
             port,
             timeout,
             workspace,
         } => {
             let id = resolve_workspace_id(&manager, workspace.as_deref(), &dir)?;
-            let transport = select_transport(&address, raw, usb);
+            let transport = select_transport(&address, raw, usb, hislip);
             let mut device = Device::from_address(&address, transport)?;
             match transport {
                 Transport::Vxi11 => device.vxi11_port = port,
                 Transport::Raw => device.raw_port = port,
-                Transport::Usb => {}
+                Transport::HiSlip | Transport::Usb => {}
             }
             let target = manager.get_mut(&id).expect("resolved above");
             let instrument_id = target.add_instrument_configured(device, transport, port, timeout);
@@ -2276,6 +2314,7 @@ fn cmd_workspace(args: WorkspaceArgs) -> anyhow::Result<()> {
             vxi11,
             raw,
             usb,
+            hislip,
             port,
             clear_port,
             timeout,
@@ -2285,12 +2324,13 @@ fn cmd_workspace(args: WorkspaceArgs) -> anyhow::Result<()> {
                 && !vxi11
                 && !raw
                 && !usb
+                && !hislip
                 && port.is_none()
                 && !clear_port
                 && timeout.is_none()
             {
                 anyhow::bail!(
-                    "nothing to change; pass --label, --vxi11/--raw/--usb, --port, --clear-port or --timeout"
+                    "nothing to change; pass --label, --vxi11/--raw/--hislip/--usb, --port, --clear-port or --timeout"
                 );
             }
             let id = resolve_workspace_id(&manager, workspace.as_deref(), &dir)?;
@@ -2312,6 +2352,8 @@ fn cmd_workspace(args: WorkspaceArgs) -> anyhow::Result<()> {
                 })?;
             let transport = if vxi11 {
                 Some(Transport::Vxi11)
+            } else if hislip {
+                Some(Transport::HiSlip)
             } else if raw {
                 Some(Transport::Raw)
             } else if usb {
@@ -2663,20 +2705,24 @@ mod tests {
     #[test]
     fn test_usb_prefix_selects_usb_transport() {
         assert_eq!(
-            select_transport("usb:0x1AB1:0x04CE", false, false),
+            select_transport("usb:0x1AB1:0x04CE", false, false, false),
             Transport::Usb
         );
         assert_eq!(
-            select_transport("192.168.1.50", false, false),
+            select_transport("192.168.1.50", false, false, false),
             Transport::Vxi11
         );
         assert_eq!(
-            select_transport("192.168.1.50", true, false),
+            select_transport("192.168.1.50", true, false, false),
             Transport::Raw
+        );
+        assert_eq!(
+            select_transport("192.168.1.50", false, false, true),
+            Transport::HiSlip
         );
         // An explicit raw request still wins over the prefix.
         assert_eq!(
-            select_transport("usb:0x1AB1:0x04CE", true, false),
+            select_transport("usb:0x1AB1:0x04CE", true, false, false),
             Transport::Raw
         );
     }

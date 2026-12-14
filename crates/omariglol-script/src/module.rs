@@ -239,10 +239,11 @@ fn connect(
         None => defaults.transport,
         Some("vxi11") => Transport::Vxi11,
         Some("raw") => Transport::Raw,
+        Some("hislip") => Transport::HiSlip,
         Some("usb") => Transport::Usb,
         Some(other) => {
             return Err(PyValueError::new_err(format!(
-                "unknown transport '{other}' (expected 'vxi11', 'raw' or 'usb')"
+                "unknown transport '{other}' (expected 'vxi11', 'raw', 'hislip' or 'usb')"
             )));
         }
     };

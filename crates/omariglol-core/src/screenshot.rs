@@ -323,6 +323,14 @@ pub fn open_transport_for_device(
             }
             transport::open(&target)
         }
+        // HiSLIP is explicit too, and always dials its own port.
+        Transport::HiSlip => {
+            let mut target = Target::from_device(device, Transport::HiSlip).with_timeout(timeout);
+            if let Some(port) = port {
+                target = target.with_port(port);
+            }
+            transport::open(&target)
+        }
         // Raw is usually discovered by probing the vendor ports; an explicit
         // port pins the connection to the one that answered.
         Transport::Raw => {

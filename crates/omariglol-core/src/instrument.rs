@@ -127,6 +127,7 @@ impl InstrumentConfig {
         let port = match transport {
             Transport::Vxi11 => device.vxi11_port,
             Transport::Raw => device.raw_port,
+            Transport::HiSlip => None,
             Transport::Usb => None,
         };
         InstrumentConfig {

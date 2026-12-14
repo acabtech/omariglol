@@ -259,6 +259,9 @@ pub enum Transport {
     Vxi11,
     /// SCPI on a raw TCP socket, port 5025 by convention.
     Raw,
+    /// SCPI over HiSLIP (IVI-6.1), port 4880 by convention.
+    #[serde(rename = "hislip")]
+    HiSlip,
     /// SCPI over USBTMC on a local USB instrument.
     Usb,
 }
@@ -268,6 +271,7 @@ impl fmt::Display for Transport {
         let name = match self {
             Transport::Vxi11 => "vxi11",
             Transport::Raw => "raw",
+            Transport::HiSlip => "hislip",
             Transport::Usb => "usb",
         };
         f.write_str(name)
@@ -331,6 +335,7 @@ impl Target {
         self.port.unwrap_or(match self.transport {
             Transport::Vxi11 => DEFAULT_VXI11_PORT,
             Transport::Raw => DEFAULT_RAW_PORT,
+            Transport::HiSlip => crate::transport::hislip::DEFAULT_HISLIP_PORT,
             // USB has no port; the value is never dialed.
             Transport::Usb => 0,
         })
@@ -345,6 +350,7 @@ impl Target {
         let port = match transport {
             Transport::Vxi11 => device.vxi11_port,
             Transport::Raw => device.raw_port,
+            Transport::HiSlip => None,
             Transport::Usb => None,
         };
         Self {

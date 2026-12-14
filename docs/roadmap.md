@@ -142,4 +142,4 @@ Python scripting plus Omarchy integration.
 - [x] Screenshot diffing for regression runs (`riglol screenshot-diff`)
 - [ ] HDF5 data export (CSV already lands through `CsvLogger`)
 - [ ] LXI event / `*SRQ` subscription
-- [ ] HiSLIP transport
+- [x] HiSLIP transport (`riglol ... --hislip`, IVI-6.1 synchronized mode)

@@ -241,9 +241,10 @@ fn parse_transport(address: &str, hint: Option<&str>) -> Result<Transport> {
         }),
         "vxi11" => Ok(Transport::Vxi11),
         "raw" => Ok(Transport::Raw),
+        "hislip" => Ok(Transport::HiSlip),
         "usb" => Ok(Transport::Usb),
         other => Err(Error::Addr(format!(
-            "unknown transport '{other}' (expected auto, vxi11, raw or usb)"
+            "unknown transport '{other}' (expected auto, vxi11, raw, hislip or usb)"
         ))),
     }
 }

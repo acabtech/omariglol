@@ -116,7 +116,7 @@ A `clap`-derived binary. Subcommands mirror `lxi` so muscle memory transfers:
 
 ```
 riglol discover [--mdns] [--no-scan] [--no-usb] [--host ADDR]... [--ttl N] [--no-incremental] [--timeout N] [--json] [--add]
-riglol scpi [--raw|--usb] [--port N] [--hex] <address> [command...]
+riglol scpi [--raw|--hislip|--usb] [--port N] [--hex] <address> [command...]
 riglol screenshot [--raw|--vxi11|--usb] [--command CMD] <address> <file>
 riglol screenshot-diff <before> <after> [--threshold N] [--output FILE] [--json] [--fail-on-diff]
 riglol capture [--raw|--usb] [--source S] [--mode M] [--data-format F] <address> <file>

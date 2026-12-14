@@ -138,9 +138,10 @@ fn parse_transport(name: &str) -> PyResult<Transport> {
     match name {
         "vxi11" => Ok(Transport::Vxi11),
         "raw" => Ok(Transport::Raw),
+        "hislip" => Ok(Transport::HiSlip),
         "usb" => Ok(Transport::Usb),
         other => Err(PyValueError::new_err(format!(
-            "unknown transport '{other}' (expected 'vxi11', 'raw' or 'usb')"
+            "unknown transport '{other}' (expected 'vxi11', 'raw', 'hislip' or 'usb')"
         ))),
     }
 }
@@ -671,7 +672,7 @@ impl Workspace {
         match kind {
             Transport::Vxi11 => device.vxi11_port = port,
             Transport::Raw => device.raw_port = port,
-            Transport::Usb => {}
+            Transport::HiSlip | Transport::Usb => {}
         }
 
         let mut data = self.data.lock().unwrap();

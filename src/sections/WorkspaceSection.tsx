@@ -380,6 +380,9 @@ export default function WorkspaceSection() {
                   <option value="raw" disabled={draft.usb}>
                     Raw TCP
                   </option>
+                  <option value="hislip" disabled={draft.usb}>
+                    HiSLIP
+                  </option>
                   <option value="usb" disabled={!draft.usb}>
                     USB (USBTMC)
                   </option>

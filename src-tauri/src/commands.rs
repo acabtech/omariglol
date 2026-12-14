@@ -892,7 +892,7 @@ pub async fn workspace_add_instrument(
     match request.transport {
         Transport::Vxi11 => device.vxi11_port = request.port,
         Transport::Raw => device.raw_port = request.port,
-        Transport::Usb => {}
+        Transport::HiSlip | Transport::Usb => {}
     }
 
     state.ensure_workspace();

@@ -977,6 +977,155 @@ impl AnalogRender {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Incremental render (live capture)
+// ---------------------------------------------------------------------------
+
+/// A slice of a render produced while a capture is still running.
+///
+/// Columns are fixed by the expected capture length, so blocks arrive in
+/// order and can be appended: `from_column` is always the previous block's
+/// `to_column`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RenderBlock {
+    /// Sample rate in hertz.
+    pub sample_rate_hz: u32,
+    /// Samples captured so far.
+    pub samples: usize,
+    /// Expected total samples at the start of the capture.
+    pub total: usize,
+    /// Columns per trace for the whole capture.
+    pub width: usize,
+    /// First column in this block.
+    pub from_column: usize,
+    /// One past the last column in this block.
+    pub to_column: usize,
+    /// Traces whose `columns` cover `from_column..to_column`.
+    pub traces: Vec<RenderTrace>,
+}
+
+/// Builds a [`DigitalRender`] incrementally while a capture runs.
+///
+/// The expected total is known up front (a file's length, a configured sample
+/// count), so every sample maps to a fixed column and completed columns can be
+/// handed to a viewer as soon as they can no longer change.
+pub struct DigitalRenderBuilder {
+    sample_rate_hz: u32,
+    width: usize,
+    total: usize,
+    samples: usize,
+    traces: Vec<RenderTrace>,
+    emitted: usize,
+}
+
+impl DigitalRenderBuilder {
+    /// A builder for `total` expected samples, rendered `width` columns wide.
+    pub fn new(sample_rate_hz: u32, channels: u8, width: usize, total: usize) -> Self {
+        let width = width.clamp(1, total.max(1));
+        Self {
+            sample_rate_hz,
+            width,
+            total,
+            samples: 0,
+            traces: (0..channels)
+                .map(|channel| RenderTrace {
+                    channel,
+                    columns: vec![
+                        RenderColumn {
+                            high: false,
+                            low: false,
+                        };
+                        width
+                    ],
+                })
+                .collect(),
+            emitted: 0,
+        }
+    }
+
+    /// Expected total samples.
+    pub fn total(&self) -> usize {
+        self.total
+    }
+
+    /// Samples pushed so far.
+    pub fn samples(&self) -> usize {
+        self.samples
+    }
+
+    /// Feed interleaved sample bytes. Returns how many were accepted (the
+    /// builder stops at the expected total).
+    pub fn push(&mut self, samples: &[u8]) -> usize {
+        let mut accepted = 0;
+        for &sample in samples {
+            if self.samples >= self.total {
+                break;
+            }
+            let column = self.samples * self.width / self.total;
+            for trace in &mut self.traces {
+                let cell = &mut trace.columns[column];
+                if sample & (1 << trace.channel) != 0 {
+                    cell.high = true;
+                } else {
+                    cell.low = true;
+                }
+            }
+            self.samples += 1;
+            accepted += 1;
+        }
+        accepted
+    }
+
+    /// The columns completed since the last call, if any.
+    ///
+    /// A column is complete once a later sample has started it, or the
+    /// capture is full.
+    pub fn take_block(&mut self) -> Option<RenderBlock> {
+        if self.total == 0 {
+            return None;
+        }
+        let complete = if self.samples >= self.total {
+            self.width
+        } else {
+            (self.samples * self.width / self.total).min(self.width)
+        };
+        if complete <= self.emitted {
+            return None;
+        }
+        let from_column = self.emitted;
+        self.emitted = complete;
+        Some(RenderBlock {
+            sample_rate_hz: self.sample_rate_hz,
+            samples: self.samples,
+            total: self.total,
+            width: self.width,
+            from_column,
+            to_column: complete,
+            traces: self
+                .traces
+                .iter()
+                .map(|trace| RenderTrace {
+                    channel: trace.channel,
+                    columns: trace.columns[from_column..complete].to_vec(),
+                })
+                .collect(),
+        })
+    }
+
+    /// The render of the whole expected capture.
+    pub fn finish(self) -> DigitalRender {
+        DigitalRender {
+            sample_rate_hz: self.sample_rate_hz,
+            samples: self.total,
+            start: 0,
+            end: self.total,
+            width: self.width,
+            trigger: None,
+            traces: self.traces,
+        }
+    }
+}
+
 impl Waveform {
     /// Render the whole capture to `width` columns.
     pub fn render(&self, width: usize) -> AnalogRender {
@@ -1703,5 +1852,86 @@ mod tests {
         // An empty file and a malformed row are rejected.
         assert!(Waveform::from_csv("time_s,voltage_v\n").is_err());
         assert!(Waveform::from_csv("0.0,1.0\nnonsense\n").is_err());
+    }
+
+    #[test]
+    fn test_render_builder_emits_columns_in_order() {
+        let mut builder = DigitalRenderBuilder::new(1000, 1, 4, 8);
+        // Two samples fill column 0 (both levels seen).
+        assert_eq!(builder.push(&[0b0, 0b1]), 2);
+        let block = builder.take_block().expect("column 0");
+        assert_eq!((block.from_column, block.to_column), (0, 1));
+        assert_eq!(
+            block.traces[0].columns[0],
+            RenderColumn {
+                high: true,
+                low: true
+            }
+        );
+        assert!(builder.take_block().is_none());
+
+        // Two more fill column 1 (all low).
+        assert_eq!(builder.push(&[0b0, 0b0]), 2);
+        let block = builder.take_block().expect("column 1");
+        assert_eq!((block.from_column, block.to_column), (1, 2));
+        assert_eq!(
+            block.traces[0].columns[0],
+            RenderColumn {
+                high: false,
+                low: true
+            }
+        );
+
+        // The last four samples fill columns 2 and 3 (all high).
+        assert_eq!(builder.push(&[0b1, 0b1, 0b1, 0b1]), 4);
+        let block = builder.take_block().expect("columns 2..4");
+        assert_eq!((block.from_column, block.to_column), (2, 4));
+        assert_eq!(block.samples, 8);
+        assert!(
+            block.traces[0]
+                .columns
+                .iter()
+                .all(|column| column.high && !column.low)
+        );
+        // Full: nothing more is accepted or emitted.
+        assert_eq!(builder.push(&[0xFF; 4]), 0);
+        assert!(builder.take_block().is_none());
+
+        // The incremental result matches a one-shot render.
+        let waveform = DigitalWaveform::from_interleaved(
+            &[0b0, 0b1, 0b0, 0b0, 0b1, 0b1, 0b1, 0b1],
+            1000,
+            1,
+            8,
+        );
+        assert_eq!(builder.finish(), waveform.render(4));
+    }
+
+    #[test]
+    fn test_render_builder_two_channels() {
+        let mut builder = DigitalRenderBuilder::new(1_000_000, 2, 2, 2);
+        builder.push(&[0b01]);
+        let block = builder.take_block().unwrap();
+        assert!(block.traces[0].columns[0].high);
+        assert!(!block.traces[0].columns[0].low);
+        assert!(!block.traces[1].columns[0].high);
+        assert!(block.traces[1].columns[0].low);
+
+        builder.push(&[0b10]);
+        let block = builder.take_block().unwrap();
+        assert_eq!((block.from_column, block.to_column), (1, 2));
+        assert!(!block.traces[0].columns[0].high);
+        assert!(block.traces[0].columns[0].low);
+        assert!(block.traces[1].columns[0].high);
+        assert!(!block.traces[1].columns[0].low);
+    }
+
+    #[test]
+    fn test_render_builder_clamps_width_to_total() {
+        let builder = DigitalRenderBuilder::new(1, 1, 99, 4);
+        assert_eq!(builder.finish().width, 4);
+        let mut empty = DigitalRenderBuilder::new(1, 1, 4, 0);
+        assert_eq!(empty.push(&[0xFF]), 0);
+        assert!(empty.take_block().is_none());
     }
 }

@@ -25,6 +25,7 @@ import type {
   InstrumentDriver,
   InstrumentView,
   NetworkConfig,
+  RenderBlock,
   Screenshot,
   ScriptEvent,
   Snippet,
@@ -484,6 +485,15 @@ export function onCaptureProgress(
   handler: (progress: CaptureProgress) => void,
 ): Promise<UnlistenFn> {
   return listen<CaptureProgress>("capture:progress", (event) =>
+    handler(event.payload),
+  );
+}
+
+/** Subscribe to live capture column blocks. */
+export function onCaptureBlock(
+  handler: (block: RenderBlock) => void,
+): Promise<UnlistenFn> {
+  return listen<RenderBlock>("capture:block", (event) =>
     handler(event.payload),
   );
 }

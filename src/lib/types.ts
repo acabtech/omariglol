@@ -305,6 +305,20 @@ export interface CaptureProgress {
   total: number | null;
 }
 
+/** A slice of a live capture render, emitted while a capture runs. */
+export interface RenderBlock {
+  sample_rate_hz: number;
+  /** Samples captured so far. */
+  samples: number;
+  /** Expected total samples at the start of the capture. */
+  total: number;
+  /** Columns per trace for the whole capture. */
+  width: number;
+  from_column: number;
+  to_column: number;
+  traces: RenderTrace[];
+}
+
 /** One rendered column of an analog trace. */
 export interface AnalogColumn {
   min: number;

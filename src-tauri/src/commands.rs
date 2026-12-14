@@ -47,7 +47,9 @@ use omariglol_core::screenshot::{self, ImageFormat, Screenshot};
 use omariglol_core::snippets::{Snippet, SnippetLibrary};
 use omariglol_core::timeline::{TimelineEvent, TimelineEventKind};
 use omariglol_core::trigger::Trigger;
-use omariglol_core::waveform::{AnalogRender, DigitalRender, MAX_DIGITAL_SAMPLES};
+use omariglol_core::waveform::{
+    AnalogRender, DigitalRender, DigitalRenderBuilder, MAX_DIGITAL_SAMPLES,
+};
 use omariglol_core::workspace::{
     InstrumentUpdate, Workspace, WorkspaceId, WorkspaceManager, now_millis,
 };
@@ -86,6 +88,8 @@ pub const EVENT_WORKSPACE_PRESET_APPLIED: &str = "workspace:preset-applied";
 pub const EVENT_DISCOVERY_EVENT: &str = "discovery:event";
 /// Progress while streaming a capture file: samples captured so far.
 pub const EVENT_CAPTURE_PROGRESS: &str = "capture:progress";
+/// A completed column block of a running capture, for live drawing.
+pub const EVENT_CAPTURE_BLOCK: &str = "capture:block";
 
 // ---------------------------------------------------------------------------
 // Errors
@@ -2128,9 +2132,33 @@ pub async fn capture_render_file(
             FileCaptureSource::open(&request.path, request.channels, request.sample_rate_hz)?;
         let max_samples = request.max_samples.unwrap_or(MAX_DIGITAL_SAMPLES);
         let mut session = CaptureSession::start(Box::new(source), max_samples)?;
+
+        // Only a full-capture request streams blocks: a windowed re-render
+        // (zoom/pan) would emit columns for the wrong window.
+        let streaming = request.start.is_none() && request.end.is_none();
+        let total = session
+            .metadata()
+            .samples
+            .map(|total| total.min(max_samples as u64) as usize)
+            .unwrap_or(max_samples);
+        let mut builder = streaming.then(|| {
+            DigitalRenderBuilder::new(
+                request.sample_rate_hz,
+                request.channels,
+                request.width,
+                total,
+            )
+        });
+
         while !session.is_done() {
-            if session.pump(64 * 1024)? == 0 {
+            let Some(block) = session.pump_block(64 * 1024)? else {
                 break;
+            };
+            if let Some(builder) = builder.as_mut() {
+                builder.push(&block.samples);
+                if let Some(rendered) = builder.take_block() {
+                    let _ = app.emit(EVENT_CAPTURE_BLOCK, rendered);
+                }
             }
             let _ = app.emit(
                 EVENT_CAPTURE_PROGRESS,

@@ -8,6 +8,14 @@ semantic versioning.
 
 ### Added
 
+- **Live waveform streaming in Omawave.** `DigitalRenderBuilder` maps samples
+  onto a fixed column grid from the expected capture length and hands out
+  completed columns in order as `RenderBlock`s; `CaptureSession::pump_block`
+  returns the raw block alongside the bounded append. The Tauri capture
+  command emits `capture:block` per completed block while a full capture runs,
+  and the Omawave canvas appends them so the waveform draws as it arrives
+  (windowed re-renders do not stream, and late blocks cannot overwrite the
+  final render).
 - **Omawave, the digital capture view.** A streaming `CaptureSession` (with a
   file-backed `FileCaptureSource`) feeds the bounded digital model, a
   downsampled render model turns it into per-column high/low bands, and the

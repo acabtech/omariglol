@@ -182,12 +182,25 @@ impl CaptureSession {
     /// Returns how many samples were added: zero when the source is exhausted
     /// or the waveform is full.
     pub fn pump(&mut self, max_samples: usize) -> Result<usize> {
+        Ok(self.pull(max_samples)?.0)
+    }
+
+    /// Like [`pump`](Self::pump), but also returns the block that was read,
+    /// truncated to the samples the waveform accepted.
+    ///
+    /// A live view uses this to render each block as it arrives instead of
+    /// waiting for the whole capture.
+    pub fn pump_block(&mut self, max_samples: usize) -> Result<Option<CapturedSamples>> {
+        Ok(self.pull(max_samples)?.1)
+    }
+
+    fn pull(&mut self, max_samples: usize) -> Result<(usize, Option<CapturedSamples>)> {
         if self.is_done() {
-            return Ok(0);
+            return Ok((0, None));
         }
         let remaining = self.waveform.max_samples - self.waveform.samples;
         let want = max_samples.min(remaining).max(1);
-        let block = self.source.read_samples(want)?;
+        let mut block = self.source.read_samples(want)?;
         if block.channels != self.metadata.channels {
             return Err(Error::Malformed(format!(
                 "capture block has {} channels but the source reported {}",
@@ -196,16 +209,13 @@ impl CaptureSession {
         }
         if block.is_empty() {
             self.exhausted = true;
-            return Ok(0);
+            return Ok((0, None));
         }
         let before = self.waveform.samples;
-        for sample in block.samples {
-            if !self.waveform.push(sample) {
-                break;
-            }
-        }
+        // Keep only what the bounded waveform accepted.
+        block.samples.retain(|sample| self.waveform.push(*sample));
         self.blocks += 1;
-        Ok(self.waveform.samples - before)
+        Ok((self.waveform.samples - before, Some(block)))
     }
 
     /// Pump until the source is exhausted, the waveform is full, or
@@ -410,6 +420,23 @@ mod tests {
         };
         drop(CaptureSession::start(Box::new(source), 16).unwrap());
         assert!(stopped.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn test_capture_session_returns_each_block() {
+        let stopped = Arc::new(AtomicBool::new(false));
+        let source = FakeSource {
+            blocks: VecDeque::from(vec![vec![0b01, 0b10], vec![0b11]]),
+            channels: 2,
+            rate: 1,
+            stopped,
+        };
+        let mut session = CaptureSession::start(Box::new(source), 2).unwrap();
+        let first = session.pump_block(8).unwrap().expect("first block");
+        assert_eq!(first.samples, vec![0b01, 0b10]);
+        // The waveform is full at two samples, so the next block is refused.
+        assert!(session.pump_block(8).unwrap().is_none());
+        assert_eq!(session.waveform().len(), 2);
     }
 
     #[test]

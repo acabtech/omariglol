@@ -8,7 +8,7 @@
  * samples instead of stretching pixels.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Field, NumberInput, Select, TextInput } from "@/components/Field";
 import { Omawave } from "@/components/Omawave";
@@ -21,6 +21,7 @@ import type {
   CaptureProgress,
   CommandError,
   DigitalRender,
+  RenderBlock,
 } from "@/lib/types";
 
 type Mode = "digital" | "analog";
@@ -36,6 +37,48 @@ interface CaptureInput {
 /** The smallest window zooming will go to, in samples. */
 const MIN_WINDOW = 16;
 
+/**
+ * Fold one live column block into the running render.
+ *
+ * Blocks arrive in order (`from_column` is the previous `to_column`), so the
+ * existing columns are kept and the new slice overwrites its range.
+ */
+function mergeBlock(
+  current: DigitalRender | null,
+  block: RenderBlock,
+): DigitalRender {
+  const base: DigitalRender =
+    current && current.width === block.width && current.samples === block.total
+      ? current
+      : {
+          sample_rate_hz: block.sample_rate_hz,
+          samples: block.total,
+          start: 0,
+          end: block.total,
+          width: block.width,
+          traces: block.traces.map((trace) => ({
+            channel: trace.channel,
+            columns: Array.from({ length: block.width }, () => ({
+              high: false,
+              low: false,
+            })),
+          })),
+        };
+  const traces = base.traces.map((trace) => ({
+    ...trace,
+    columns: trace.columns.slice(),
+  }));
+  block.traces.forEach((incoming, traceIndex) => {
+    const target = traces[traceIndex];
+    if (!target) return;
+    incoming.columns.forEach((column, offset) => {
+      const index = block.from_column + offset;
+      if (index < target.columns.length) target.columns[index] = column;
+    });
+  });
+  return { ...base, traces };
+}
+
 export default function OmawaveSection() {
   const [mode, setMode] = useState<Mode>("digital");
   const [path, setPath] = useState("");
@@ -47,24 +90,32 @@ export default function OmawaveSection() {
   const [view, setView] = useState<{ start: number; end: number } | null>(null);
   const [trigger, setTrigger] = useState<number | null>(null);
   const [render, setRender] = useState<DigitalRender | null>(null);
+  const [live, setLive] = useState<DigitalRender | null>(null);
   const [analog, setAnalog] = useState<AnalogRender | null>(null);
   const [cursor, setCursor] = useState<number | null>(null);
   const [progress, setProgress] = useState<CaptureProgress | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<CommandError | null>(null);
+  // True while a streaming capture is in flight, so late block events after
+  // the final render cannot overwrite it.
+  const streamingRef = useRef(false);
 
   useEffect(() => {
-    let stop: (() => void) | undefined;
+    let stops: Array<() => void> = [];
     let disposed = false;
-    void api
-      .onCaptureProgress((next) => setProgress(next))
-      .then((unlisten) => {
-        if (disposed) unlisten();
-        else stop = unlisten;
-      });
+    void Promise.all([
+      api.onCaptureProgress((next) => setProgress(next)),
+      api.onCaptureBlock((block) => {
+        if (!streamingRef.current) return;
+        setLive((current) => mergeBlock(current, block));
+      }),
+    ]).then((unlisteners) => {
+      if (disposed) unlisteners.forEach((stop) => stop());
+      else stops = unlisteners;
+    });
     return () => {
       disposed = true;
-      stop?.();
+      stops.forEach((stop) => stop());
     };
   }, []);
 
@@ -73,6 +124,9 @@ export default function OmawaveSection() {
   useEffect(() => {
     if (!capture) return;
     const timer = setTimeout(() => {
+      const streaming = capture.mode === "digital" && view === null;
+      streamingRef.current = streaming;
+      if (streaming) setLive(null);
       setBusy(true);
       void (async () => {
         try {
@@ -87,6 +141,7 @@ export default function OmawaveSection() {
               trigger: trigger ?? undefined,
             });
             setRender(next);
+            setLive(null);
             setAnalog(null);
             setView(
               (current) =>
@@ -104,6 +159,7 @@ export default function OmawaveSection() {
             });
             setAnalog(next);
             setRender(null);
+            setLive(null);
             setView(
               (current) =>
                 current ?? {
@@ -113,8 +169,10 @@ export default function OmawaveSection() {
             );
           }
         } catch (err) {
+          setLive(null);
           setError(toCommandError(err));
         } finally {
+          streamingRef.current = false;
           setBusy(false);
         }
       })();
@@ -127,6 +185,7 @@ export default function OmawaveSection() {
     if (!file) return;
     setError(null);
     setRender(null);
+    setLive(null);
     setAnalog(null);
     setView(null);
     setTrigger(null);
@@ -314,7 +373,7 @@ export default function OmawaveSection() {
       )}
 
       <Omawave
-        render={render}
+        render={live ?? render}
         analog={analog}
         cursor={cursor}
         onCursor={setCursor}

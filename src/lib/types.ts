@@ -270,6 +270,34 @@ export interface Snippet {
   updated_ms: number;
 }
 
+/** One rendered column of a digital trace. */
+export interface RenderColumn {
+  /** Any sample in this column was high. */
+  high: boolean;
+  /** Any sample in this column was low. */
+  low: boolean;
+}
+
+/** A rendered channel: one column per horizontal pixel. */
+export interface RenderTrace {
+  channel: number;
+  columns: RenderColumn[];
+}
+
+/** A downsampled digital waveform ready to draw. */
+export interface DigitalRender {
+  sample_rate_hz: number;
+  samples: number;
+  width: number;
+  traces: RenderTrace[];
+}
+
+/** Progress while streaming a capture file. */
+export interface CaptureProgress {
+  samples: number;
+  total: number | null;
+}
+
 /**
  * The workbench panels, in navigation order.
  *
@@ -297,6 +325,7 @@ export const PANELS: ReadonlyArray<PanelMeta> = [
   { id: "screenshot", label: "Screenshot" },
   { id: "benchmark", label: "Benchmark" },
   { id: "timeline", label: "Timeline" },
+  { id: "omawave", label: "Omawave" },
   { id: "script", label: "Script" },
 ];
 

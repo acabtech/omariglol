@@ -29,6 +29,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use omariglol_core::benchmark::{self, BenchmarkOptions, BenchmarkReport};
+use omariglol_core::capture::{CaptureSession, FileCaptureSource};
 use omariglol_core::connection::Connection;
 use omariglol_core::device::{Device, Target, Transport};
 use omariglol_core::discovery;
@@ -46,6 +47,7 @@ use omariglol_core::screenshot::{self, ImageFormat, Screenshot};
 use omariglol_core::snippets::{Snippet, SnippetLibrary};
 use omariglol_core::timeline::{TimelineEvent, TimelineEventKind};
 use omariglol_core::trigger::Trigger;
+use omariglol_core::waveform::{DigitalRender, MAX_DIGITAL_SAMPLES};
 use omariglol_core::workspace::{
     InstrumentUpdate, Workspace, WorkspaceId, WorkspaceManager, now_millis,
 };
@@ -82,6 +84,8 @@ pub const EVENT_WORKSPACE_TIMELINE_EVENT: &str = "workspace:timeline-event";
 pub const EVENT_WORKSPACE_PRESET_APPLIED: &str = "workspace:preset-applied";
 /// A structured event from the discovery engine.
 pub const EVENT_DISCOVERY_EVENT: &str = "discovery:event";
+/// Progress while streaming a capture file: samples captured so far.
+pub const EVENT_CAPTURE_PROGRESS: &str = "capture:progress";
 
 // ---------------------------------------------------------------------------
 // Errors
@@ -2069,6 +2073,69 @@ pub fn snippet_save(
 #[tauri::command]
 pub fn snippet_remove(name: String) -> CommandResult<bool> {
     Ok(SnippetLibrary::open_default()?.remove(&name)?)
+}
+
+// ---------------------------------------------------------------------------
+// Capture (Omawave)
+// ---------------------------------------------------------------------------
+
+/// Arguments for [`capture_render_file`].
+#[derive(Debug, Deserialize)]
+pub struct CaptureFileRequest {
+    /// Raw interleaved sample bytes, one byte per time step.
+    pub path: String,
+    /// Channels carried in each byte.
+    pub channels: u8,
+    /// Sample rate in hertz.
+    pub sample_rate_hz: u32,
+    /// Columns to render.
+    pub width: usize,
+    /// Optional cap on kept samples (defaults to the model's bound).
+    #[serde(default)]
+    pub max_samples: Option<usize>,
+}
+
+/// Progress while streaming a capture file.
+#[derive(Debug, Clone, Serialize)]
+pub struct CaptureProgress {
+    /// Samples captured so far.
+    pub samples: usize,
+    /// The file's total sample count, when known.
+    pub total: Option<u64>,
+}
+
+/// Stream a raw sample file through the capture session and render it.
+///
+/// Reads the file block by block (never the whole file at once), emitting
+/// `capture:progress` for each block, and returns the downsampled Omawave
+/// render of the bounded result.
+#[tauri::command]
+pub async fn capture_render_file(
+    app: AppHandle,
+    request: CaptureFileRequest,
+) -> CommandResult<DigitalRender> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let source =
+            FileCaptureSource::open(&request.path, request.channels, request.sample_rate_hz)?;
+        let max_samples = request.max_samples.unwrap_or(MAX_DIGITAL_SAMPLES);
+        let mut session = CaptureSession::start(Box::new(source), max_samples)?;
+        while !session.is_done() {
+            if session.pump(64 * 1024)? == 0 {
+                break;
+            }
+            let _ = app.emit(
+                EVENT_CAPTURE_PROGRESS,
+                CaptureProgress {
+                    samples: session.waveform().len(),
+                    total: session.metadata().samples,
+                },
+            );
+        }
+        let waveform = session.finish()?;
+        Ok(waveform.render(request.width))
+    })
+    .await
+    .map_err(join_error)?
 }
 
 /// Build a target from a connect request. Kept separate so the conversion is

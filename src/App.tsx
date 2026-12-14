@@ -17,6 +17,7 @@ import { CommandPalette } from "@/components/CommandPalette";
 import BenchmarkSection from "@/sections/BenchmarkSection";
 import DiscoverySection from "@/sections/DiscoverySection";
 import InstrumentSection from "@/sections/InstrumentSection";
+import OmawaveSection from "@/sections/OmawaveSection";
 import ScreenshotSection from "@/sections/ScreenshotSection";
 import ScpiSection from "@/sections/ScpiSection";
 import ScriptSection from "@/sections/ScriptSection";
@@ -502,6 +503,9 @@ function Shell() {
           </div>
           <div style={{ marginTop: 12 }}>
             <TimelineSection />
+          </div>
+          <div style={{ marginTop: 12 }}>
+            <OmawaveSection />
           </div>
         </section>
 

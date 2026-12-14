@@ -112,6 +112,208 @@ pub trait CaptureSource {
     fn stop(&mut self) -> Result<()>;
 }
 
+/// A capture in progress: a [`CaptureSource`] feeding the bounded digital
+/// model.
+///
+/// The session owns the pacing: [`pump`](Self::pump) pulls one block, appends
+/// it to the waveform and stops at the sample bound, so a frontend can stream
+/// blocks and show progress without ever buffering the whole device output.
+pub struct CaptureSession {
+    source: Box<dyn CaptureSource>,
+    metadata: CaptureMetadata,
+    waveform: DigitalWaveform,
+    blocks: usize,
+    exhausted: bool,
+    stopped: bool,
+}
+
+impl CaptureSession {
+    /// Start `source` and prepare a waveform bounded at `max_samples`.
+    pub fn start(mut source: Box<dyn CaptureSource>, max_samples: usize) -> Result<Self> {
+        source.start()?;
+        let metadata = match source.metadata() {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                let _ = source.stop();
+                return Err(error);
+            }
+        };
+        if metadata.channels == 0 || metadata.channels > 32 {
+            let _ = source.stop();
+            return Err(Error::Malformed(format!(
+                "capture source reports {} channels (expected 1..=32)",
+                metadata.channels
+            )));
+        }
+        let waveform =
+            DigitalWaveform::new(metadata.sample_rate_hz, metadata.channels, max_samples);
+        Ok(Self {
+            source,
+            metadata,
+            waveform,
+            blocks: 0,
+            exhausted: false,
+            stopped: false,
+        })
+    }
+
+    /// What the source reported at start.
+    pub fn metadata(&self) -> &CaptureMetadata {
+        &self.metadata
+    }
+
+    /// The samples captured so far.
+    pub fn waveform(&self) -> &DigitalWaveform {
+        &self.waveform
+    }
+
+    /// How many blocks have been read.
+    pub fn blocks(&self) -> usize {
+        self.blocks
+    }
+
+    /// True when the source has no more data (or the waveform is full).
+    pub fn is_done(&self) -> bool {
+        self.exhausted || self.waveform.is_full()
+    }
+
+    /// Pull one block into the waveform.
+    ///
+    /// Returns how many samples were added: zero when the source is exhausted
+    /// or the waveform is full.
+    pub fn pump(&mut self, max_samples: usize) -> Result<usize> {
+        if self.is_done() {
+            return Ok(0);
+        }
+        let remaining = self.waveform.max_samples - self.waveform.samples;
+        let want = max_samples.min(remaining).max(1);
+        let block = self.source.read_samples(want)?;
+        if block.channels != self.metadata.channels {
+            return Err(Error::Malformed(format!(
+                "capture block has {} channels but the source reported {}",
+                block.channels, self.metadata.channels
+            )));
+        }
+        if block.is_empty() {
+            self.exhausted = true;
+            return Ok(0);
+        }
+        let before = self.waveform.samples;
+        for sample in block.samples {
+            if !self.waveform.push(sample) {
+                break;
+            }
+        }
+        self.blocks += 1;
+        Ok(self.waveform.samples - before)
+    }
+
+    /// Pump until the source is exhausted, the waveform is full, or
+    /// `max_blocks` blocks have been read.
+    pub fn pump_all(&mut self, max_blocks: usize) -> Result<usize> {
+        let mut total = 0;
+        for _ in 0..max_blocks {
+            let remaining = self.waveform.max_samples - self.waveform.samples;
+            let added = self.pump(remaining)?;
+            if added == 0 {
+                break;
+            }
+            total += added;
+        }
+        Ok(total)
+    }
+
+    /// Stop the source and take the waveform.
+    pub fn finish(mut self) -> Result<DigitalWaveform> {
+        self.source.stop()?;
+        self.stopped = true;
+        Ok(std::mem::replace(
+            &mut self.waveform,
+            DigitalWaveform::new(0, 0, 0),
+        ))
+    }
+}
+
+impl Drop for CaptureSession {
+    fn drop(&mut self) {
+        // A session dropped without finish() must still release the device.
+        if !self.stopped {
+            let _ = self.source.stop();
+        }
+    }
+}
+
+/// A [`CaptureSource`] over a file of raw interleaved sample bytes.
+///
+/// One byte per time step, bit `n` for channel `n` (the SUMP wire format), so
+/// a capture exported by a logic analyzer can be replayed through the same
+/// pipeline as a live device.
+pub struct FileCaptureSource {
+    file: std::fs::File,
+    channels: u8,
+    sample_rate_hz: u32,
+    remaining: Option<u64>,
+}
+
+impl FileCaptureSource {
+    /// Open a raw sample file.
+    pub fn open(
+        path: impl AsRef<std::path::Path>,
+        channels: u8,
+        sample_rate_hz: u32,
+    ) -> Result<Self> {
+        if !(1..=8).contains(&channels) {
+            return Err(Error::Other(format!(
+                "a raw sample file carries 1 to 8 channels (one byte per sample), got {channels}"
+            )));
+        }
+        let file = std::fs::File::open(path)?;
+        let length = file.metadata()?.len();
+        Ok(Self {
+            file,
+            channels,
+            sample_rate_hz,
+            remaining: Some(length),
+        })
+    }
+}
+
+impl CaptureSource for FileCaptureSource {
+    fn name(&self) -> &str {
+        "raw sample file"
+    }
+
+    fn metadata(&self) -> Result<CaptureMetadata> {
+        Ok(CaptureMetadata {
+            channels: self.channels,
+            sample_rate_hz: self.sample_rate_hz,
+            samples: self.remaining,
+        })
+    }
+
+    fn start(&mut self) -> Result<()> {
+        Ok(())
+    }
+
+    fn read_samples(&mut self, max_samples: usize) -> Result<CapturedSamples> {
+        use std::io::Read as _;
+        let mut buffer = vec![0u8; max_samples.max(1)];
+        let read = self.file.read(&mut buffer)?;
+        buffer.truncate(read);
+        if let Some(remaining) = &mut self.remaining {
+            *remaining = remaining.saturating_sub(read as u64);
+        }
+        Ok(CapturedSamples {
+            channels: self.channels,
+            samples: buffer,
+        })
+    }
+
+    fn stop(&mut self) -> Result<()> {
+        Ok(())
+    }
+}
+
 /// The error a stub returns: the device is recognised, but its capture
 /// protocol is not implemented.
 pub fn not_implemented(device: &str) -> Error {
@@ -124,6 +326,156 @@ pub fn not_implemented(device: &str) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::VecDeque;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// A scripted source: hands out the queued blocks, then empty ones.
+    struct FakeSource {
+        blocks: VecDeque<Vec<u8>>,
+        channels: u8,
+        rate: u32,
+        stopped: Arc<AtomicBool>,
+    }
+
+    impl CaptureSource for FakeSource {
+        fn name(&self) -> &str {
+            "fake"
+        }
+
+        fn metadata(&self) -> Result<CaptureMetadata> {
+            Ok(CaptureMetadata {
+                channels: self.channels,
+                sample_rate_hz: self.rate,
+                samples: None,
+            })
+        }
+
+        fn start(&mut self) -> Result<()> {
+            Ok(())
+        }
+
+        fn read_samples(&mut self, max_samples: usize) -> Result<CapturedSamples> {
+            let mut samples = self.blocks.pop_front().unwrap_or_default();
+            samples.truncate(max_samples);
+            Ok(CapturedSamples {
+                channels: self.channels,
+                samples,
+            })
+        }
+
+        fn stop(&mut self) -> Result<()> {
+            self.stopped.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn test_capture_session_pumps_and_bounds() {
+        let stopped = Arc::new(AtomicBool::new(false));
+        let source = FakeSource {
+            blocks: VecDeque::from(vec![vec![0b01, 0b10, 0b11], vec![0b00, 0b01, 0b10]]),
+            channels: 2,
+            rate: 1_000_000,
+            stopped: Arc::clone(&stopped),
+        };
+        let mut session = CaptureSession::start(Box::new(source), 5).unwrap();
+        assert_eq!(session.metadata().sample_rate_hz, 1_000_000);
+        assert_eq!(session.pump(10).unwrap(), 3);
+        assert!(!session.is_done());
+        // The second block is cut at the sample bound.
+        assert_eq!(session.pump(10).unwrap(), 2);
+        assert!(session.is_done());
+        assert_eq!(session.pump(10).unwrap(), 0);
+        assert_eq!(session.blocks(), 2);
+
+        let waveform = session.finish().unwrap();
+        assert_eq!(waveform.len(), 5);
+        assert_eq!(
+            waveform.channel(0).unwrap().to_levels(),
+            vec![true, false, true, false, true]
+        );
+        // finish() stops the source exactly once.
+        assert!(stopped.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn test_capture_session_drop_stops_the_source() {
+        let stopped = Arc::new(AtomicBool::new(false));
+        let source = FakeSource {
+            blocks: VecDeque::new(),
+            channels: 1,
+            rate: 1,
+            stopped: Arc::clone(&stopped),
+        };
+        drop(CaptureSession::start(Box::new(source), 16).unwrap());
+        assert!(stopped.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn test_capture_session_rejects_channel_mismatch() {
+        struct LyingSource;
+        impl CaptureSource for LyingSource {
+            fn name(&self) -> &str {
+                "lying"
+            }
+            fn metadata(&self) -> Result<CaptureMetadata> {
+                Ok(CaptureMetadata {
+                    channels: 2,
+                    sample_rate_hz: 1,
+                    samples: None,
+                })
+            }
+            fn start(&mut self) -> Result<()> {
+                Ok(())
+            }
+            fn read_samples(&mut self, _max_samples: usize) -> Result<CapturedSamples> {
+                Ok(CapturedSamples {
+                    channels: 1,
+                    samples: vec![1],
+                })
+            }
+            fn stop(&mut self) -> Result<()> {
+                Ok(())
+            }
+        }
+
+        let mut session = CaptureSession::start(Box::new(LyingSource), 16).unwrap();
+        let error = session.pump(8).unwrap_err().to_string();
+        assert!(error.contains("channels"), "{error}");
+    }
+
+    #[test]
+    fn test_file_capture_source_reads_blocks() {
+        let path = std::env::temp_dir().join(format!(
+            "omariglol-capture-{}-{}.bin",
+            std::process::id(),
+            now_test_millis()
+        ));
+        std::fs::write(&path, [0b01, 0b10, 0b11, 0b00]).unwrap();
+        let mut source = FileCaptureSource::open(&path, 2, 500_000).unwrap();
+        assert_eq!(source.metadata().unwrap().samples, Some(4));
+        assert_eq!(source.metadata().unwrap().channels, 2);
+        assert_eq!(source.metadata().unwrap().sample_rate_hz, 500_000);
+
+        let first = source.read_samples(3).unwrap();
+        assert_eq!(first.samples, vec![0b01, 0b10, 0b11]);
+        assert_eq!(source.metadata().unwrap().samples, Some(1));
+        assert_eq!(source.read_samples(8).unwrap().samples, vec![0b00]);
+        assert!(source.read_samples(8).unwrap().is_empty());
+
+        // One byte per sample carries at most eight channels.
+        assert!(FileCaptureSource::open(&path, 9, 1).is_err());
+        assert!(FileCaptureSource::open(&path, 0, 1).is_err());
+        std::fs::remove_file(&path).ok();
+    }
+
+    fn now_test_millis() -> u128 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_millis())
+            .unwrap_or(0)
+    }
 
     #[test]
     fn test_channel_deinterleaves_bits() {

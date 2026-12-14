@@ -741,3 +741,34 @@ th { color: var(--om-ui-text-muted); font-weight: 600; font-size: 12px; }
 .script__snippets .input {
   min-width: 180px;
 }
+
+/* Omawave: digital capture view. */
+.omawave__controls {
+  display: grid;
+  grid-template-columns: minmax(220px, 2fr) repeat(3, minmax(100px, 1fr));
+  gap: var(--om-ui-space-3);
+  align-items: end;
+  margin-bottom: var(--om-ui-space-3);
+}
+.omawave__progress {
+  display: flex;
+  align-items: center;
+  gap: var(--om-ui-space-3);
+  margin-bottom: var(--om-ui-space-3);
+}
+.omawave__progress .progress {
+  flex: 1;
+}
+.omawave {
+  display: block;
+  width: 100%;
+  border: 1px solid var(--om-ui-border);
+  border-radius: var(--om-ui-radius-md);
+  background: var(--om-ui-surface);
+  cursor: crosshair;
+}
+@media (max-width: 720px) {
+  .omawave__controls {
+    grid-template-columns: 1fr;
+  }
+}

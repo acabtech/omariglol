@@ -15,8 +15,10 @@ import type {
   BenchmarkReport,
   BenchmarkSample,
   CachedInstrument,
+  CaptureProgress,
   CommandError,
   Device,
+  DigitalRender,
   DiscoveryEvent,
   DiscoveryReport,
   InstrumentDriver,
@@ -446,6 +448,38 @@ export function snippetSave(
 /** Delete a snippet by name or id. Returns whether it existed. */
 export function snippetRemove(name: string): Promise<boolean> {
   return invoke<boolean>("snippet_remove", { name });
+}
+
+/* -------------------------------------------------------------------------
+ * Digital capture (Omawave)
+ * ---------------------------------------------------------------------- */
+
+/** Request for a raw sample file render. */
+export interface CaptureFileRequest {
+  path: string;
+  channels: number;
+  sample_rate_hz: number;
+  width: number;
+  max_samples?: number;
+}
+
+/**
+ * Stream a raw sample file through the capture session and render it.
+ * Progress arrives via `capture:progress`.
+ */
+export function captureRenderFile(
+  request: CaptureFileRequest,
+): Promise<DigitalRender> {
+  return invoke<DigitalRender>("capture_render_file", { request });
+}
+
+/** Subscribe to capture progress events. */
+export function onCaptureProgress(
+  handler: (progress: CaptureProgress) => void,
+): Promise<UnlistenFn> {
+  return listen<CaptureProgress>("capture:progress", (event) =>
+    handler(event.payload),
+  );
 }
 
 /* -------------------------------------------------------------------------

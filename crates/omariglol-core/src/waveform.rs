@@ -683,6 +683,110 @@ impl DigitalWaveform {
         }
         self.samples as f64 / f64::from(self.sample_rate_hz)
     }
+
+    /// Downsample to `width` columns per channel for drawing.
+    ///
+    /// Each column covers a slice of time and records whether any sample in it
+    /// was high and whether any was low, so a fast square wave becomes a
+    /// visible band (`high && low`) instead of aliasing to one level. `width`
+    /// is clamped to `1..=samples`; an empty waveform renders no columns.
+    pub fn render(&self, width: usize) -> DigitalRender {
+        if self.samples == 0 {
+            return DigitalRender {
+                sample_rate_hz: self.sample_rate_hz,
+                samples: 0,
+                width: 0,
+                traces: self
+                    .traces
+                    .iter()
+                    .map(|trace| RenderTrace {
+                        channel: trace.channel(),
+                        columns: Vec::new(),
+                    })
+                    .collect(),
+            };
+        }
+        let width = width.clamp(1, self.samples);
+        let mut traces: Vec<RenderTrace> = self
+            .traces
+            .iter()
+            .map(|trace| RenderTrace {
+                channel: trace.channel(),
+                columns: vec![
+                    RenderColumn {
+                        high: false,
+                        low: false,
+                    };
+                    width
+                ],
+            })
+            .collect();
+        for (trace_index, trace) in self.traces.iter().enumerate() {
+            for sample in 0..self.samples {
+                let column = sample * width / self.samples;
+                let cell = &mut traces[trace_index].columns[column];
+                if trace.get(sample).unwrap_or(false) {
+                    cell.high = true;
+                } else {
+                    cell.low = true;
+                }
+            }
+        }
+        DigitalRender {
+            sample_rate_hz: self.sample_rate_hz,
+            samples: self.samples,
+            width,
+            traces,
+        }
+    }
+}
+
+/// One rendered column of a digital trace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RenderColumn {
+    /// Any sample in this column was high.
+    pub high: bool,
+    /// Any sample in this column was low.
+    pub low: bool,
+}
+
+impl RenderColumn {
+    /// True when the column contains both levels, i.e. an edge happened.
+    pub fn is_transition(&self) -> bool {
+        self.high && self.low
+    }
+
+    /// The level when the column is constant, `None` when it is empty or a
+    /// transition.
+    pub fn level(&self) -> Option<bool> {
+        match (self.high, self.low) {
+            (true, false) => Some(true),
+            (false, true) => Some(false),
+            _ => None,
+        }
+    }
+}
+
+/// A rendered channel: one column per horizontal pixel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RenderTrace {
+    /// Channel index.
+    pub channel: u8,
+    /// The columns, oldest first.
+    pub columns: Vec<RenderColumn>,
+}
+
+/// A downsampled digital waveform ready to draw.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DigitalRender {
+    /// Sample rate in hertz.
+    pub sample_rate_hz: u32,
+    /// Samples the render was made from.
+    pub samples: usize,
+    /// Columns per trace.
+    pub width: usize,
+    /// One trace per channel.
+    pub traces: Vec<RenderTrace>,
 }
 
 #[cfg(test)]
@@ -1121,5 +1225,63 @@ mod tests {
         let json = serde_json::to_string(&waveform).unwrap();
         let back: DigitalWaveform = serde_json::from_str(&json).unwrap();
         assert_eq!(back, waveform);
+    }
+
+    #[test]
+    fn test_render_constant_and_transitions() {
+        // ch0 is constantly high; ch1 alternates.
+        let waveform = DigitalWaveform::from_interleaved(&[0b01, 0b11, 0b01, 0b11], 1000, 2, 16);
+        let render = waveform.render(2);
+        assert_eq!(render.width, 2);
+        assert_eq!(render.samples, 4);
+        assert_eq!(render.traces.len(), 2);
+        assert_eq!(
+            render.traces[0].columns,
+            vec![
+                RenderColumn {
+                    high: true,
+                    low: false
+                };
+                2
+            ]
+        );
+        assert_eq!(
+            render.traces[1].columns,
+            vec![
+                RenderColumn {
+                    high: true,
+                    low: true
+                };
+                2
+            ]
+        );
+        assert!(render.traces[1].columns[0].is_transition());
+        assert_eq!(render.traces[0].columns[0].level(), Some(true));
+        assert_eq!(render.traces[1].columns[0].level(), None);
+    }
+
+    #[test]
+    fn test_render_width_clamps_and_empty_renders_nothing() {
+        let waveform = DigitalWaveform::from_interleaved(&[0b01, 0b01, 0b01], 1000, 1, 16);
+        // More columns than samples: one column per sample.
+        assert_eq!(waveform.render(99).width, 3);
+        // At least one column.
+        assert_eq!(waveform.render(0).width, 1);
+
+        let empty = DigitalWaveform::new(1000, 2, 16);
+        let render = empty.render(8);
+        assert_eq!(render.width, 0);
+        assert_eq!(render.samples, 0);
+        assert_eq!(render.traces.len(), 2);
+        assert!(render.traces.iter().all(|trace| trace.columns.is_empty()));
+    }
+
+    #[test]
+    fn test_render_serde_round_trip() {
+        let waveform = DigitalWaveform::from_interleaved(&[0b01, 0b10, 0b11], 500_000, 2, 16);
+        let render = waveform.render(3);
+        let json = serde_json::to_string(&render).unwrap();
+        let back: DigitalRender = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, render);
     }
 }

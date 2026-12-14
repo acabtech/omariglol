@@ -8,6 +8,12 @@ semantic versioning.
 
 ### Added
 
+- **Omawave, the digital capture view.** A streaming `CaptureSession` (with a
+  file-backed `FileCaptureSource`) feeds the bounded digital model, a
+  downsampled render model turns it into per-column high/low bands, and the
+  desktop Omawave panel streams a raw sample file with `capture:progress`
+  events, draws each channel on a canvas with a time ruler and channel labels,
+  and places a cursor on click. The Tauri command is `capture_render_file`.
 - **Instrument profile database.** `ProfileDatabase` loads data-driven
   profiles from `~/.config/omariglol/profiles/*.json`: a name, `*IDN?`
   prefixes, instrument type, notes and a named command surface. `riglol

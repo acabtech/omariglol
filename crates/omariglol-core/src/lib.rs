@@ -83,7 +83,9 @@ pub use usb::hotplug::{HotplugEvent, HotplugMonitor};
 pub use usb::{UsbDeviceInfo, UsbId};
 
 // Sample capture for non-SCPI instruments (logic analyzers, DAQs).
-pub use capture::{CaptureMetadata, CaptureSource, CapturedSamples};
+pub use capture::{
+    CaptureMetadata, CaptureSession, CaptureSource, CapturedSamples, FileCaptureSource,
+};
 
 // Multi-instrument platform entities (concepts.md §4).
 pub use autoscale::{AutoscaleReport, AutoscaleResult, autoscale_workspace};
@@ -107,8 +109,9 @@ pub use snippets::{Snippet, SnippetLibrary};
 pub use timeline::{Timeline, TimelineEvent, TimelineEventKind};
 pub use trigger::{Trigger, TriggerError, TriggerState};
 pub use waveform::{
-    CaptureOptions, DigitalTrace, DigitalWaveform, MAX_DIGITAL_SAMPLES, Waveform, WaveformFormat,
-    WaveformMode, WaveformPreamble, WordByteOrder, capture as capture_waveform,
+    CaptureOptions, DigitalRender, DigitalTrace, DigitalWaveform, MAX_DIGITAL_SAMPLES,
+    RenderColumn, RenderTrace, Waveform, WaveformFormat, WaveformMode, WaveformPreamble,
+    WordByteOrder, capture as capture_waveform,
 };
 pub use workspace::{Workspace, WorkspaceId, WorkspaceManager, WorkspaceMetadata};
 

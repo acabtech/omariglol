@@ -74,6 +74,7 @@ pub mod workspace;
 
 pub use device::{Device, DiscoveryMethod, Target, Transport, UsbSelector};
 pub use error::{Error, Result};
+pub use transport::vxi11::{LxiEvent, LxiEventReason};
 pub use transport::{ScpiTransport, Session};
 
 // USB subsystem.

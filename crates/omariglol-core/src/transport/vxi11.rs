@@ -17,6 +17,12 @@ use crate::error::{Error, Result, vxi11_error_name};
 pub const DEVICE_CORE: u32 = 0x0006_07AF;
 /// VXI-11 `DEVICE_CORE` version.
 pub const DEVICE_CORE_VERSION: u32 = 1;
+/// VXI-11 `DEVICE_ASYNC` program number: the abort channel.
+pub const DEVICE_ASYNC: u32 = 0x0006_07B0;
+/// VXI-11 `DEVICE_ASYNC` version.
+pub const DEVICE_ASYNC_VERSION: u32 = 1;
+/// `device_abort` procedure number on the abort channel.
+pub const PROC_DEVICE_ABORT: u32 = 1;
 
 // Procedure numbers from the VXI-11 specification.
 pub const PROC_CREATE_LINK: u32 = 10;
@@ -155,6 +161,106 @@ fn encode_remote(lid: i32) -> Vec<u8> {
     x.u32(0); // progVers
     x.i32(0); // progFamily = DEVICE_TCP
     x.into_bytes()
+}
+
+// ---------------------------------------------------------------------------
+// LXI events (status byte + standard event register)
+// ---------------------------------------------------------------------------
+
+/// Why an instrument requested service, decoded from the standard event
+/// register (IEEE 488.2 `*ESR?`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LxiEventReason {
+    /// The last command's operation completed.
+    OperationComplete,
+    /// A query produced an error.
+    QueryError,
+    /// A device-dependent error.
+    DeviceError,
+    /// A command could not execute.
+    ExecutionError,
+    /// A command was malformed.
+    CommandError,
+    /// The user pressed a local key.
+    UserRequest,
+    /// Power was cycled since the last read.
+    PowerOn,
+}
+
+impl LxiEventReason {
+    /// The `*ESR?` bit this reason comes from.
+    pub fn mask(&self) -> u8 {
+        match self {
+            LxiEventReason::OperationComplete => 0x01,
+            LxiEventReason::QueryError => 0x04,
+            LxiEventReason::DeviceError => 0x08,
+            LxiEventReason::ExecutionError => 0x10,
+            LxiEventReason::CommandError => 0x20,
+            LxiEventReason::UserRequest => 0x40,
+            LxiEventReason::PowerOn => 0x80,
+        }
+    }
+
+    /// A human label.
+    pub fn label(&self) -> &'static str {
+        match self {
+            LxiEventReason::OperationComplete => "operation complete",
+            LxiEventReason::QueryError => "query error",
+            LxiEventReason::DeviceError => "device error",
+            LxiEventReason::ExecutionError => "execution error",
+            LxiEventReason::CommandError => "command error",
+            LxiEventReason::UserRequest => "user request",
+            LxiEventReason::PowerOn => "power on",
+        }
+    }
+
+    /// Every reason whose bit is set in `standard_event`, in bit order.
+    pub fn decode(standard_event: u8) -> Vec<LxiEventReason> {
+        [
+            LxiEventReason::OperationComplete,
+            LxiEventReason::QueryError,
+            LxiEventReason::DeviceError,
+            LxiEventReason::ExecutionError,
+            LxiEventReason::CommandError,
+            LxiEventReason::UserRequest,
+            LxiEventReason::PowerOn,
+        ]
+        .into_iter()
+        .filter(|reason| standard_event & reason.mask() != 0)
+        .collect()
+    }
+}
+
+/// One service request, with the registers that explain it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LxiEvent {
+    /// The IEEE 488.2 status byte (`device_readstb`).
+    pub status_byte: u8,
+    /// The standard event register read with `*ESR?` (cleared by the read),
+    /// or 0 when the event summary bit was not set.
+    pub standard_event: u8,
+}
+
+impl LxiEvent {
+    /// Status-byte bit 6: the instrument is requesting service (RQS/MSS).
+    pub fn service_requested(&self) -> bool {
+        self.status_byte & 0x40 != 0
+    }
+
+    /// Status-byte bit 5: a standard event is pending.
+    pub fn event_summary(&self) -> bool {
+        self.status_byte & 0x20 != 0
+    }
+
+    /// Status-byte bit 4: a response is waiting to be read.
+    pub fn message_available(&self) -> bool {
+        self.status_byte & 0x10 != 0
+    }
+
+    /// The decoded standard-event reasons.
+    pub fn reasons(&self) -> Vec<LxiEventReason> {
+        LxiEventReason::decode(self.standard_event)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -374,6 +480,8 @@ pub struct Vxi11Transport {
     last_reason: i32,
     addr: SocketAddr,
     closed: bool,
+    /// The abort channel port the instrument advertised at `create_link`.
+    abort_port: u16,
     /// The interrupt channel, once `subscribe_srq` has set one up.
     srq: Option<InterruptChannel>,
 }
@@ -412,7 +520,7 @@ impl Vxi11Transport {
             });
         }
         let lid = reader.i32()?;
-        let _abort_port = reader.u32()?;
+        let abort_port = reader.u32()? as u16;
         let max_recv_size = reader.u32()?;
         // Prefer the instrument's advertised maximum, falling back to the
         // liblxi-compatible default when it reports none.
@@ -430,6 +538,7 @@ impl Vxi11Transport {
             last_reason: 0,
             addr,
             closed: false,
+            abort_port,
             srq: None,
         })
     }
@@ -535,6 +644,65 @@ impl Vxi11Transport {
         let disabled = self.call_error(PROC_DEVICE_ENABLE_SRQ, &params);
         let destroyed = self.call_error(PROC_DESTROY_INTR_CHAN, &[]);
         disabled.and(destroyed)
+    }
+
+    /// Wait for a service request and decode what caused it.
+    ///
+    /// Waits on the interrupt channel (see [`subscribe_srq`](Self::subscribe_srq)),
+    /// then reads the status byte and, when the event summary bit is set, the
+    /// standard event register with `*ESR?` (which clears it). Returns `None`
+    /// on timeout.
+    pub fn wait_event(&mut self, timeout: Duration) -> Result<Option<LxiEvent>> {
+        if !self.wait_srq(timeout)? {
+            return Ok(None);
+        }
+        let status_byte = self.read_status_byte()?;
+        let standard_event = if status_byte & 0x20 != 0 {
+            let bytes = self.query("*ESR?")?;
+            let text = String::from_utf8_lossy(&bytes);
+            let text = text.trim();
+            text.parse::<u32>()
+                .map(|value| value as u8)
+                .map_err(|_| Error::Malformed(format!("bad *ESR? response {text:?}")))?
+        } else {
+            0
+        };
+        Ok(Some(LxiEvent {
+            status_byte,
+            standard_event,
+        }))
+    }
+
+    /// Abort the link's in-progress operation over the VXI-11 abort (async)
+    /// channel.
+    ///
+    /// The abort channel is a separate RPC service whose port the instrument
+    /// advertises at link creation; a server that did not advertise one is
+    /// reported as unsupported.
+    pub fn abort(&mut self) -> Result<()> {
+        if self.abort_port == 0 {
+            return Err(Error::Unsupported(
+                "the instrument did not advertise a VXI-11 abort channel".to_string(),
+            ));
+        }
+        let addr = SocketAddr::new(self.addr.ip(), self.abort_port);
+        let mut rpc = RpcClient::connect(addr, self.timeout)?;
+        let params = encode_link(self.lid);
+        let reply = rpc.call(
+            DEVICE_ASYNC,
+            DEVICE_ASYNC_VERSION,
+            PROC_DEVICE_ABORT,
+            &params,
+        )?;
+        let mut reader = XdrReader::new(&reply);
+        let error = reader.i32()?;
+        if error != 0 {
+            return Err(Error::Vxi11 {
+                code: error,
+                message: vxi11_error_name(error).to_string(),
+            });
+        }
+        Ok(())
     }
 
     /// Read the status byte — the VXI-11 equivalent of `*STB?`.
@@ -955,10 +1123,86 @@ mod tests {
     /// SRQ flow and connects back to the advertised interrupt port.
     ///
     /// Returns the core port and the procedures it saw, in order.
-    fn spawn_fake_core() -> (u16, std::thread::JoinHandle<Vec<u32>>) {
+    /// What the fake instrument should do.
+    #[derive(Clone, Copy)]
+    struct FakeConfig {
+        /// Send one SRQ as soon as create_intr_chan arrives.
+        send_srq: bool,
+        /// The status byte answered by device_readstb.
+        status_byte: u8,
+        /// The standard event register answered by `*ESR?`.
+        esr: u8,
+        /// Open an abort channel and advertise it in create_link.
+        abort: bool,
+    }
+
+    impl Default for FakeConfig {
+        fn default() -> Self {
+            Self {
+                send_srq: true,
+                status_byte: 0,
+                esr: 0,
+                abort: false,
+            }
+        }
+    }
+
+    /// The handles of a running fake instrument.
+    struct FakeCore {
+        port: u16,
+        core: std::thread::JoinHandle<Vec<u32>>,
+        abort: Option<std::thread::JoinHandle<Vec<u32>>>,
+    }
+
+    /// Write an accepted RPC reply carrying `result`.
+    fn write_rpc_reply(stream: &mut TcpStream, xid: u32, result: &[u8]) {
+        let mut reply = Xdr::new();
+        reply.u32(xid);
+        reply.u32(1); // REPLY
+        reply.u32(0); // MSG_ACCEPTED
+        reply.u32(0); // verifier flavor
+        reply.u32(0); // verifier length
+        reply.u32(0); // SUCCESS
+        reply.raw(result);
+        let body = reply.into_bytes();
+        let mut record = Vec::new();
+        record.extend_from_slice(&((body.len() as u32) | 0x8000_0000).to_be_bytes());
+        record.extend_from_slice(&body);
+        stream.write_all(&record).unwrap();
+    }
+
+    fn spawn_fake_core(config: FakeConfig) -> FakeCore {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
-        let handle = std::thread::spawn(move || {
+
+        // The abort channel is a second RPC service on its own port.
+        let (abort_port, abort) = if config.abort {
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let abort_port = listener.local_addr().unwrap().port();
+            let handle = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let body = read_rpc_record(&mut stream).unwrap();
+                let mut reader = XdrReader::new(&body);
+                let xid = reader.u32().unwrap();
+                assert_eq!(reader.u32().unwrap(), rpc::RPC_CALL);
+                assert_eq!(reader.u32().unwrap(), rpc::RPC_VERSION);
+                assert_eq!(reader.u32().unwrap(), DEVICE_ASYNC);
+                assert_eq!(reader.u32().unwrap(), DEVICE_ASYNC_VERSION);
+                let proc = reader.u32().unwrap();
+                reader.skip_auth().unwrap();
+                reader.skip_auth().unwrap();
+                assert_eq!(reader.i32().unwrap(), 7); // lid
+                let mut result = Xdr::new();
+                result.i32(0); // error
+                write_rpc_reply(&mut stream, xid, &result.into_bytes());
+                vec![proc]
+            });
+            (abort_port, Some(handle))
+        } else {
+            (0, None)
+        };
+
+        let core = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut procedures = Vec::new();
             while let Ok(body) = read_rpc_record(&mut stream) {
@@ -983,7 +1227,7 @@ mod tests {
                         let mut x = Xdr::new();
                         x.i32(0); // error
                         x.i32(7); // lid
-                        x.u32(0); // abort port
+                        x.u32(u32::from(abort_port)); // abort port
                         x.u32(0); // max receive size
                         x.into_bytes()
                     }
@@ -994,10 +1238,13 @@ mod tests {
                         assert_eq!(reader.u32().unwrap(), DEVICE_INTR);
                         assert_eq!(reader.u32().unwrap(), DEVICE_INTR_VERSION);
                         assert_eq!(reader.u32().unwrap(), ADDR_FAMILY_TCP);
-                        // Connect back and deliver one service request.
-                        let mut back =
-                            TcpStream::connect((Ipv4Addr::LOCALHOST, host_port as u16)).unwrap();
-                        back.write_all(&intr_call(42, b"link-1")).unwrap();
+                        if config.send_srq {
+                            // Connect back and deliver one service request.
+                            let mut back =
+                                TcpStream::connect((Ipv4Addr::LOCALHOST, host_port as u16))
+                                    .unwrap();
+                            back.write_all(&intr_call(42, b"link-1")).unwrap();
+                        }
                         let mut x = Xdr::new();
                         x.i32(0); // error
                         x.into_bytes()
@@ -1008,6 +1255,42 @@ mod tests {
                         let _handle = reader.opaque().unwrap();
                         let mut x = Xdr::new();
                         x.i32(0); // error
+                        x.into_bytes()
+                    }
+                    PROC_DEVICE_READSTB => {
+                        let _lid = reader.i32().unwrap();
+                        let _flags = reader.i32().unwrap();
+                        let _lock_timeout = reader.u32().unwrap();
+                        let _io_timeout = reader.u32().unwrap();
+                        let mut x = Xdr::new();
+                        x.i32(0); // error
+                        x.u32(u32::from(config.status_byte));
+                        x.into_bytes()
+                    }
+                    PROC_DEVICE_WRITE => {
+                        let _lid = reader.i32().unwrap();
+                        let _io_timeout = reader.u32().unwrap();
+                        let _lock_timeout = reader.u32().unwrap();
+                        let _flags = reader.i32().unwrap();
+                        let data = reader.opaque().unwrap();
+                        assert_eq!(data, b"*ESR?\n");
+                        let mut x = Xdr::new();
+                        x.i32(0); // error
+                        x.u32(data.len() as u32); // size
+                        x.into_bytes()
+                    }
+                    PROC_DEVICE_READ => {
+                        let _lid = reader.i32().unwrap();
+                        let _request_size = reader.u32().unwrap();
+                        let _io_timeout = reader.u32().unwrap();
+                        let _lock_timeout = reader.u32().unwrap();
+                        let _flags = reader.i32().unwrap();
+                        let _term_char = reader.i32().unwrap();
+                        let text = format!("{}\n", config.esr);
+                        let mut x = Xdr::new();
+                        x.i32(0); // error
+                        x.i32(REASON_END);
+                        x.opaque(text.as_bytes());
                         x.into_bytes()
                     }
                     PROC_DESTROY_INTR_CHAN => {
@@ -1023,32 +1306,18 @@ mod tests {
                     other => panic!("unexpected procedure {other}"),
                 };
 
-                // ONC RPC accepted reply: xid, REPLY, MSG_ACCEPTED, AUTH_NULL
-                // verifier, SUCCESS, then the procedure's result.
-                let mut reply = Xdr::new();
-                reply.u32(xid);
-                reply.u32(1); // REPLY
-                reply.u32(0); // MSG_ACCEPTED
-                reply.u32(0); // verifier flavor
-                reply.u32(0); // verifier length
-                reply.u32(0); // SUCCESS
-                reply.raw(&result);
-                let body = reply.into_bytes();
-                let mut record = Vec::new();
-                record.extend_from_slice(&((body.len() as u32) | 0x8000_0000).to_be_bytes());
-                record.extend_from_slice(&body);
-                stream.write_all(&record).unwrap();
+                write_rpc_reply(&mut stream, xid, &result);
             }
             procedures
         });
-        (port, handle)
+        FakeCore { port, core, abort }
     }
 
     #[test]
     fn test_subscribe_wait_unsubscribe_round_trip() {
-        let (port, server) = spawn_fake_core();
+        let fake = spawn_fake_core(FakeConfig::default());
         let target = Target::new(IpAddr::V4(Ipv4Addr::LOCALHOST), Transport::Vxi11)
-            .with_port(port)
+            .with_port(fake.port)
             .with_timeout(Duration::from_secs(2));
         let mut transport = Vxi11Transport::connect(&target).unwrap();
         transport.subscribe_srq(b"link-1").unwrap();
@@ -1056,7 +1325,7 @@ mod tests {
         transport.unsubscribe_srq().unwrap();
         drop(transport);
 
-        let procedures = server.join().unwrap();
+        let procedures = fake.core.join().unwrap();
         assert_eq!(
             procedures,
             vec![
@@ -1074,9 +1343,9 @@ mod tests {
     fn test_wait_srq_requires_subscription() {
         // The error path does not need a live instrument: the check happens
         // before any RPC.
-        let (port, server) = spawn_fake_core();
+        let fake = spawn_fake_core(FakeConfig::default());
         let target = Target::new(IpAddr::V4(Ipv4Addr::LOCALHOST), Transport::Vxi11)
-            .with_port(port)
+            .with_port(fake.port)
             .with_timeout(Duration::from_secs(2));
         let mut transport = Vxi11Transport::connect(&target).unwrap();
         let error = transport
@@ -1087,8 +1356,118 @@ mod tests {
         // No enable/destroy traffic was sent; only the link exists.
         drop(transport);
         assert_eq!(
-            server.join().unwrap(),
+            fake.core.join().unwrap(),
             vec![PROC_CREATE_LINK, PROC_DESTROY_LINK]
         );
+    }
+
+    #[test]
+    fn test_event_reason_decoding() {
+        // 0x21 is operation complete + command error.
+        assert_eq!(
+            LxiEventReason::decode(0x21),
+            vec![
+                LxiEventReason::OperationComplete,
+                LxiEventReason::CommandError
+            ]
+        );
+        assert!(LxiEventReason::decode(0x00).is_empty());
+        // Bits with no defined reason (0x02) are ignored.
+        assert!(LxiEventReason::decode(0x02).is_empty());
+        let event = LxiEvent {
+            status_byte: 0x70,
+            standard_event: 0x04,
+        };
+        assert!(event.service_requested());
+        assert!(event.event_summary());
+        assert!(event.message_available());
+        assert_eq!(event.reasons(), vec![LxiEventReason::QueryError]);
+        assert_eq!(LxiEventReason::QueryError.label(), "query error");
+    }
+
+    #[test]
+    fn test_wait_event_reads_status_and_esr() {
+        let fake = spawn_fake_core(FakeConfig {
+            send_srq: true,
+            status_byte: 0x60, // RQS + event summary
+            esr: 0x21,         // operation complete + command error
+            abort: false,
+        });
+        let target = Target::new(IpAddr::V4(Ipv4Addr::LOCALHOST), Transport::Vxi11)
+            .with_port(fake.port)
+            .with_timeout(Duration::from_secs(2));
+        let mut transport = Vxi11Transport::connect(&target).unwrap();
+        transport.subscribe_srq(b"link-1").unwrap();
+
+        let event = transport
+            .wait_event(Duration::from_secs(2))
+            .unwrap()
+            .expect("a service request");
+        assert_eq!(event.status_byte, 0x60);
+        assert_eq!(event.standard_event, 0x21);
+        assert!(event.service_requested());
+        assert_eq!(
+            event.reasons(),
+            vec![
+                LxiEventReason::OperationComplete,
+                LxiEventReason::CommandError
+            ]
+        );
+
+        transport.unsubscribe_srq().unwrap();
+        drop(transport);
+        fake.core.join().unwrap();
+    }
+
+    #[test]
+    fn test_wait_event_times_out() {
+        let fake = spawn_fake_core(FakeConfig {
+            send_srq: false,
+            ..FakeConfig::default()
+        });
+        let target = Target::new(IpAddr::V4(Ipv4Addr::LOCALHOST), Transport::Vxi11)
+            .with_port(fake.port)
+            .with_timeout(Duration::from_secs(2));
+        let mut transport = Vxi11Transport::connect(&target).unwrap();
+        transport.subscribe_srq(b"link-1").unwrap();
+        assert_eq!(
+            transport.wait_event(Duration::from_millis(50)).unwrap(),
+            None
+        );
+        transport.unsubscribe_srq().unwrap();
+        drop(transport);
+        fake.core.join().unwrap();
+    }
+
+    #[test]
+    fn test_abort_uses_the_async_channel() {
+        let fake = spawn_fake_core(FakeConfig {
+            send_srq: false,
+            abort: true,
+            ..FakeConfig::default()
+        });
+        let target = Target::new(IpAddr::V4(Ipv4Addr::LOCALHOST), Transport::Vxi11)
+            .with_port(fake.port)
+            .with_timeout(Duration::from_secs(2));
+        let mut transport = Vxi11Transport::connect(&target).unwrap();
+        transport.abort().unwrap();
+        drop(transport);
+        fake.core.join().unwrap();
+        assert_eq!(fake.abort.unwrap().join().unwrap(), vec![PROC_DEVICE_ABORT]);
+    }
+
+    #[test]
+    fn test_abort_without_a_channel_is_unsupported() {
+        // abort_port is 0 when the fake advertises none; the check happens
+        // before any connection.
+        let fake = spawn_fake_core(FakeConfig::default());
+        let target = Target::new(IpAddr::V4(Ipv4Addr::LOCALHOST), Transport::Vxi11)
+            .with_port(fake.port)
+            .with_timeout(Duration::from_secs(2));
+        let mut transport = Vxi11Transport::connect(&target).unwrap();
+        let error = transport.abort().unwrap_err().to_string();
+        assert!(error.contains("abort channel"), "{error}");
+        drop(transport);
+        fake.core.join().unwrap();
     }
 }

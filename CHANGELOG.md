@@ -8,6 +8,15 @@ semantic versioning.
 
 ### Added
 
+- **LXI event subscription and the VXI-11 abort channel.**
+  `Vxi11Transport::wait_event(timeout)` waits for a service request, reads the
+  status byte and, when the event summary bit is set, the standard event
+  register (`*ESR?`, cleared by the read), decoded into `LxiEvent` with
+  `LxiEventReason` values (operation complete, query/device/execution/command
+  error, user request, power on). `Vxi11Transport::abort()` calls
+  `device_abort` on the advertised abort (async) channel port. Tested with the
+  fake VXI-11 RPC server extended to answer `device_readstb`, `*ESR?` and a
+  second abort-channel service.
 - **LXI `*SRQ` subscription** over the VXI-11 interrupt channel:
   `Vxi11Transport::subscribe_srq(handle)` advertises a local interrupt
   listener with `create_intr_chan` and enables it with `device_enable_srq`;

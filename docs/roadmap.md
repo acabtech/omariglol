@@ -142,5 +142,5 @@ Python scripting plus Omarchy integration.
 - [x] Screenshot diffing for regression runs (`riglol screenshot-diff`)
 - [ ] HDF5 data export (CSV already lands through `CsvLogger`)
 - [x] LXI `*SRQ` subscription (VXI-11 interrupt channel)
-- [ ] LXI event subscription
+- [x] LXI event subscription (`wait_event`: status byte + standard event register)
 - [x] HiSLIP transport (`riglol ... --hislip`, IVI-6.1 synchronized mode)

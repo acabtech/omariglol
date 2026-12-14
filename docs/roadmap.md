@@ -25,7 +25,7 @@ plan is in [`plans/0.1.3-usb-scpi.md`](../plans/0.1.3-usb-scpi.md).
 
 - [x] End-to-end hardening after 0.1.3 hardware testing (see `CHANGELOG.md`)
 - [ ] Any USBTMC-class instrument verified on hardware
-- [ ] Hotplug events
+- [x] Hotplug events (polling monitor: `HotplugMonitor`, `riglol usb watch`)
 - [x] USB merged into discovery and the Discovery panel
 
 ### 0.1.5 — plugin install and transport fixes
@@ -37,13 +37,16 @@ plan is in [`plans/0.1.3-usb-scpi.md`](../plans/0.1.3-usb-scpi.md).
 
 ### 0.1.6 — waveform capture and SUMP
 
-- [ ] `usb::sump` for the Saleae clone
+- [x] `usb::sump` command set, metadata parsing and sample/RLE decoding
+      (unit-tested against synthetic wire data)
+- [ ] `usb::sump` for the Saleae clone end to end
 - [x] `waveform` model and `riglol capture` (full-memory capture with DS1000Z
       RAW chunk stitching, NumPy `.npy` + JSON metadata output)
 
 ### 0.1.7 — all targets over USB
 
-- [ ] NI USB-6001 and Sipeed SLogic16U3 stubs
+- [x] NI USB-6001 and Sipeed SLogic16U3 stubs (identify from descriptors,
+      clear not-yet-implemented error on capture)
 - [ ] Every listed device reachable (capture or a clear not-yet-implemented error)
 
 ## 0.1.0 — parity with lxi-tools

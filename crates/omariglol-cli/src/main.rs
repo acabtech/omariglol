@@ -623,6 +623,18 @@ pub enum UsbCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Watch the USB bus and print devices arriving and leaving.
+    Watch {
+        /// Poll interval in milliseconds.
+        #[arg(long, default_value_t = 500, value_name = "MS")]
+        interval_ms: u64,
+        /// Stop after this many polls. 0 watches until interrupted.
+        #[arg(long, default_value_t = 0, value_name = "N")]
+        count: u64,
+        /// Emit one JSON object per event instead of a line of text.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 // ---------------------------------------------------------------------------
@@ -1179,7 +1191,7 @@ fn print_benchmark_table(report: &BenchmarkReport) {
 // usb
 // ---------------------------------------------------------------------------
 
-/// List USB instruments and whether each exposes a USBTMC interface.
+/// List USB instruments, or watch the bus for hotplug events.
 fn cmd_usb(args: UsbArgs) -> anyhow::Result<()> {
     match args.command {
         UsbCommand::List { json } => {
@@ -1204,6 +1216,36 @@ fn cmd_usb(args: UsbArgs) -> anyhow::Result<()> {
                         device.driver_kind(),
                         device.label(),
                     );
+                }
+            }
+        }
+        UsbCommand::Watch {
+            interval_ms,
+            count,
+            json,
+        } => {
+            // Start from the current bus state so the first poll reports real
+            // changes, not every attached device.
+            let mut monitor = omariglol_core::HotplugMonitor::from_current();
+            let mut polls = 0u64;
+            loop {
+                std::thread::sleep(Duration::from_millis(interval_ms));
+                for event in monitor.poll() {
+                    if json {
+                        println!(
+                            "{}",
+                            serde_json::to_string(&serde_json::json!({
+                                "event": event.kind(),
+                                "device": event.device(),
+                            }))?
+                        );
+                    } else {
+                        println!("{}", event.describe());
+                    }
+                }
+                polls += 1;
+                if count != 0 && polls >= count {
+                    break;
                 }
             }
         }
@@ -2027,9 +2069,39 @@ fn print_autoscale_table(report: &autoscale::AutoscaleReport) {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_query, select_instruments, select_transport};
+    use super::{Cli, Command, UsbCommand, is_query, select_instruments, select_transport};
+    use clap::Parser;
     use omariglol_core::device::{Device, Transport};
     use omariglol_core::workspace::Workspace;
+
+    #[test]
+    fn test_usb_watch_args_parse() {
+        let cli = Cli::try_parse_from([
+            "riglol",
+            "usb",
+            "watch",
+            "--interval-ms",
+            "100",
+            "--count",
+            "2",
+            "--json",
+        ])
+        .expect("watch args parse");
+        let Command::Usb(args) = cli.command else {
+            panic!("expected the usb command");
+        };
+        let UsbCommand::Watch {
+            interval_ms,
+            count,
+            json,
+        } = args.command
+        else {
+            panic!("expected the watch subcommand");
+        };
+        assert_eq!(interval_ms, 100);
+        assert_eq!(count, 2);
+        assert!(json);
+    }
 
     #[test]
     fn test_select_instruments_narrows_by_address_and_rejects_unknown() {

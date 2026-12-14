@@ -472,7 +472,12 @@ fn enumerate_once(context: &Context) -> Vec<UsbDeviceInfo> {
             product,
         );
 
-        out.push(UsbDeviceInfo {
+        // A first-class non-SCPI USB device is recognised from its
+        // descriptors: by vendor/product id (the NI USB-6009 DAQ, say), or as
+        // a stub identified by name (the NI USB-6001, the SLogic16U3). Such a
+        // device has no USBTMC interface and is never probed with `*IDN?`, but
+        // discovery still lists it.
+        let mut info = UsbDeviceInfo {
             id: UsbId::new(descriptor.vendor_id(), descriptor.product_id()),
             bus: device.bus_number(),
             address: device.address(),
@@ -484,12 +489,13 @@ fn enumerate_once(context: &Context) -> Vec<UsbDeviceInfo> {
             product,
             interface_number: usbtmc.map(|(interface, _, _)| interface).unwrap_or(0),
             is_usbtmc: usbtmc.is_some(),
-            // A first-class non-SCPI USB device (the NI USB-6009 DAQ, say) is
-            // recognised by its vendor/product id. It has no USBTMC interface
-            // and is never probed with `*IDN?`, but discovery still lists it.
             is_daq: crate::driver::recognize_usb(descriptor.vendor_id(), descriptor.product_id())
                 .is_some(),
-        });
+        };
+        if crate::usb::stub_name(&info).is_some() {
+            info.is_daq = true;
+        }
+        out.push(info);
     }
     out
 }

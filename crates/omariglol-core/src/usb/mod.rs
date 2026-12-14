@@ -12,6 +12,10 @@
 //! [`usbtmc::UsbTmcTransport::connect`] reports the capability as unsupported —
 //! so the core builds on machines without libusb-1.0 installed.
 
+pub mod hotplug;
+pub mod ni6001;
+pub mod slogic16u3;
+pub mod sump;
 pub mod usbtmc;
 
 #[cfg(feature = "usb")]
@@ -44,7 +48,7 @@ impl UsbId {
 }
 
 /// An enumerated USB device, independent of any backend.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UsbDeviceInfo {
     /// Vendor/product identity.
     pub id: UsbId,
@@ -102,22 +106,44 @@ impl UsbDeviceInfo {
     /// A human label: a recognised device's profile name, then the product
     /// string, then the bare vendor/product ids.
     pub fn label(&self) -> String {
+        if let Some(stub) = stub_name(self) {
+            return stub.to_string();
+        }
         crate::driver::usb_device_label(self.id.vendor, self.id.product, self.product.as_deref())
     }
 
     /// The protocol driver this device is reachable through.
     ///
-    /// `usbtmc` for a SCPI-over-USB instrument, `daq` for a recognised
+    /// `usbtmc` for a SCPI-over-USB instrument, `stub` for a recognised device
+    /// whose capture protocol is not implemented yet, `daq` for a recognised
     /// non-SCPI USB device, and `-` for anything else. This is what the USB
     /// list and discovery surface show.
     pub fn driver_kind(&self) -> &'static str {
         if self.is_usbtmc {
             "usbtmc"
+        } else if stub_name(self).is_some() {
+            "stub"
         } else if self.is_daq {
             "daq"
         } else {
             "-"
         }
+    }
+}
+
+/// The driver name of a recognised stub device, if this is one.
+///
+/// Stubs are devices that are identified from their descriptors but whose
+/// capture protocol is not implemented yet (the NI USB-6001, the Sipeed
+/// SLogic16U3). They still appear in discovery and the UI, labelled by name,
+/// and every capture attempt returns a clear not-implemented error.
+pub fn stub_name(info: &UsbDeviceInfo) -> Option<&'static str> {
+    if ni6001::identify(info) {
+        Some(ni6001::NAME)
+    } else if slogic16u3::identify(info) {
+        Some(slogic16u3::NAME)
+    } else {
+        None
     }
 }
 
@@ -188,6 +214,31 @@ mod tests {
         };
         assert_eq!(plain.driver_kind(), "-");
         assert_eq!(plain.label(), "1234:5678");
+    }
+
+    #[test]
+    fn test_stub_devices_are_labelled_and_listed() {
+        // The NI USB-6001 stub is recognised by vendor + product string.
+        let ni = UsbDeviceInfo {
+            product: Some("USB-6001".to_string()),
+            is_usbtmc: false,
+            ..info(0x3923, 0x1234, Some("0x1"))
+        };
+        assert_eq!(stub_name(&ni), Some("NI USB-6001"));
+        assert_eq!(ni.label(), "NI USB-6001");
+        assert_eq!(ni.driver_kind(), "stub");
+
+        // The SLogic16U3 stub is recognised by its product string.
+        let slogic = UsbDeviceInfo {
+            product: Some("SLogic16U3".to_string()),
+            is_usbtmc: false,
+            ..info(0x1234, 0x5678, None)
+        };
+        assert_eq!(stub_name(&slogic), Some("Sipeed SLogic16U3"));
+        assert_eq!(slogic.driver_kind(), "stub");
+
+        // A plain device is neither.
+        assert_eq!(stub_name(&info(0x1AB1, 0x04CE, None)), None);
     }
 
     #[test]

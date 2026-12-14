@@ -187,6 +187,19 @@ examples/scpi/21_ni6009.sh
 
 See [`docs/ni-usb6009.md`](docs/ni-usb6009.md).
 
+## USB capture, stubs and hotplug
+
+`omariglol-core` also has a `CaptureSource` model for non-SCPI USB devices, the
+SUMP protocol core for logic analyzers, descriptor-identified stubs for the NI
+USB-6001 and Sipeed SLogic16U3 (clear not-implemented error instead of a hang),
+and a polling hotplug monitor:
+
+```bash
+riglol usb watch --interval-ms 500      # print devices arriving and leaving
+```
+
+See [`docs/usb-capture.md`](docs/usb-capture.md).
+
 ## Release notes
 
 See [`CHANGELOG.md`](CHANGELOG.md) for the latest changes, including first-class

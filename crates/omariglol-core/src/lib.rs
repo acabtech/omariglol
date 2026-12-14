@@ -48,6 +48,7 @@
 
 pub mod autoscale;
 pub mod benchmark;
+pub mod capture;
 pub mod connection;
 pub mod device;
 pub mod discovery;
@@ -72,7 +73,11 @@ pub use error::{Error, Result};
 pub use transport::{ScpiTransport, Session};
 
 // USB subsystem.
+pub use usb::hotplug::{HotplugEvent, HotplugMonitor};
 pub use usb::{UsbDeviceInfo, UsbId};
+
+// Sample capture for non-SCPI instruments (logic analyzers, DAQs).
+pub use capture::{CaptureMetadata, CaptureSource, CapturedSamples};
 
 // Multi-instrument platform entities (concepts.md §4).
 pub use autoscale::{AutoscaleReport, AutoscaleResult, autoscale_workspace};

@@ -8,6 +8,15 @@ semantic versioning.
 
 ### Added
 
+- **USB capture scaffolding for non-SCPI instruments.** A `CaptureSource`
+  trait with bounded sample blocks (`capture`), the SUMP protocol core
+  (command encoding, metadata parsing, sample and run-length decoding) and
+  stubs for the NI USB-6001 and Sipeed SLogic16U3 that identify the device
+  from its descriptors and return a clear not-yet-implemented error instead of
+  guessing at a protocol that is not implemented.
+- **USB hotplug detection.** A polling `HotplugMonitor` diffs enumerations
+  (identity by serial, falling back to bus/address), exposed as
+  `riglol usb watch [--interval-ms MS] [--count N] [--json]`.
 - **Workspace rename** in the desktop Workspace panel (`workspace_rename`),
   matching what the CLI already offered.
 - The Omarchy inline editor now accepts a free-form label, timeout and port in

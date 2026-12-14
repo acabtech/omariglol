@@ -92,7 +92,7 @@ The desktop app is a workspace-aware workbench with these panels:
 | Screenshot | implemented | Live instrument display |
 | Benchmark | implemented | Throughput measurement with live samples |
 | Timeline | implemented | Shared event log across instruments |
-| Script | implemented | Python editor, streaming console and live charts |
+| Script | implemented | Python editor, streaming console and live charts, with a saved snippet library |
 
 ## Omarchy integration
 

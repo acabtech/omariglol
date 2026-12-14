@@ -1595,16 +1595,11 @@ fn run_script(script: &Path, args: &[String]) -> anyhow::Result<()> {
 
 /// The snippet library root: `~/.config/omariglol/snippets`.
 fn snippet_dir() -> PathBuf {
-    if let Ok(home) = std::env::var("HOME") {
-        return PathBuf::from(home).join(".config/omariglol/snippets");
-    }
-    PathBuf::from("omariglol-snippets")
+    SnippetLibrary::default_dir()
 }
 
 fn load_snippet_library() -> anyhow::Result<SnippetLibrary> {
-    let mut library = SnippetLibrary::with_dir(snippet_dir());
-    library.load_all()?;
-    Ok(library)
+    Ok(SnippetLibrary::open_default()?)
 }
 
 /// Snippet source from `--code`, a `--file`, or stdin.

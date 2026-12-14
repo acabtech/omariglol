@@ -129,7 +129,7 @@ Python scripting plus Omarchy integration.
 - [x] CSV logging
 - [x] Script library with saved snippets (core `SnippetLibrary` +
       `riglol snippet list|add|show|edit|remove|run`)
-- [ ] Script library in the desktop Script mode
+- [x] Script library in the desktop Script mode (load, save, delete)
 - [x] Headless daemon core and CLI: `riglol daemon serve|scpi|list|close|stop`
       sharing sessions over a Unix socket (`Daemon`, `DaemonClient`)
 - [x] Python `connect()` routed through the daemon (`connect(..., daemon=path)`

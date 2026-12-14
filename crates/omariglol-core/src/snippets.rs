@@ -74,6 +74,21 @@ impl SnippetLibrary {
         }
     }
 
+    /// The user's snippet directory: `~/.config/omariglol/snippets`.
+    pub fn default_dir() -> PathBuf {
+        match std::env::var("HOME") {
+            Ok(home) => PathBuf::from(home).join(".config/omariglol/snippets"),
+            Err(_) => PathBuf::from("omariglol-snippets"),
+        }
+    }
+
+    /// Load the user's library from [`default_dir`](Self::default_dir).
+    pub fn open_default() -> Result<Self> {
+        let mut library = Self::with_dir(Self::default_dir());
+        library.load_all()?;
+        Ok(library)
+    }
+
     /// The directory snippets are persisted to, if any.
     pub fn dir(&self) -> Option<&Path> {
         self.dir.as_deref()

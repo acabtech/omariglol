@@ -260,6 +260,16 @@ export type ScriptEvent =
   | { kind: "sample"; series: string; value: number }
   | { kind: "status"; message: string };
 
+/** A saved Python snippet from the script library. */
+export interface Snippet {
+  id: string;
+  name: string;
+  description: string | null;
+  code: string;
+  created_ms: number;
+  updated_ms: number;
+}
+
 /**
  * The workbench panels, in navigation order.
  *

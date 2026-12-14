@@ -24,6 +24,7 @@ import type {
   NetworkConfig,
   Screenshot,
   ScriptEvent,
+  Snippet,
   TimelineEvent,
   Transport,
   WorkspaceSummary,
@@ -418,6 +419,33 @@ export function runScript(source: string, path?: string): Promise<void> {
 /** Ask a running script to stop. */
 export function cancelScript(): Promise<void> {
   return invoke<void>("cancel_script");
+}
+
+/* -------------------------------------------------------------------------
+ * Script library
+ * ---------------------------------------------------------------------- */
+
+/** The saved snippets. */
+export function snippetList(): Promise<Snippet[]> {
+  return invoke<Snippet[]>("snippet_list");
+}
+
+/** Save `code` under `name` (add or update). Returns the snippet id. */
+export function snippetSave(
+  name: string,
+  code: string,
+  description?: string,
+): Promise<string> {
+  return invoke<string>("snippet_save", {
+    name,
+    code,
+    description: description ?? null,
+  });
+}
+
+/** Delete a snippet by name or id. Returns whether it existed. */
+export function snippetRemove(name: string): Promise<boolean> {
+  return invoke<boolean>("snippet_remove", { name });
 }
 
 /* -------------------------------------------------------------------------

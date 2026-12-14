@@ -16,7 +16,7 @@ import { Alert, Button, ErrorAlert } from "@/components/ui";
 import * as api from "@/lib/api";
 import { toCommandError } from "@/lib/api";
 import { fileTimestamp } from "@/lib/format";
-import type { CommandError, PanelProps, ScriptEvent } from "@/lib/types";
+import type { CommandError, PanelProps, ScriptEvent, Snippet } from "@/lib/types";
 import { useWorkspace } from "@/state/workspace";
 
 const DEFAULT_SOURCE = `from omariglol import Workspace
@@ -43,6 +43,12 @@ export default function ScriptSection({ onGoToTopology }: PanelProps) {
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<CommandError | null>(null);
   const [chartType, setChartType] = useState<ChartType>("line");
+
+  // The saved script library.
+  const [snippets, setSnippets] = useState<Snippet[]>([]);
+  const [snippetName, setSnippetName] = useState("");
+  const [selectedSnippet, setSelectedSnippet] = useState("");
+  const [snippetStatus, setSnippetStatus] = useState("");
 
   const nextId = useRef(0);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -159,6 +165,56 @@ export default function ScriptSection({ onGoToTopology }: PanelProps) {
     URL.revokeObjectURL(url);
   }, [source]);
 
+  // --- the saved script library -----------------------------------------
+
+  const refreshSnippets = useCallback(async () => {
+    try {
+      setSnippets(await api.snippetList());
+    } catch (err) {
+      setError(toCommandError(err));
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshSnippets();
+  }, [refreshSnippets]);
+
+  const loadSnippet = useCallback(() => {
+    const snippet = snippets.find((candidate) => candidate.name === selectedSnippet);
+    if (!snippet) return;
+    setSource(snippet.code);
+    setSnippetName(snippet.name);
+    setSnippetStatus(`loaded ${snippet.name}`);
+  }, [snippets, selectedSnippet]);
+
+  const saveSnippet = useCallback(async () => {
+    const name = snippetName.trim();
+    if (!name) {
+      setSnippetStatus("name the snippet first");
+      return;
+    }
+    try {
+      await api.snippetSave(name, source);
+      await refreshSnippets();
+      setSelectedSnippet(name);
+      setSnippetStatus(`saved ${name}`);
+    } catch (err) {
+      setError(toCommandError(err));
+    }
+  }, [snippetName, source, refreshSnippets]);
+
+  const deleteSnippet = useCallback(async () => {
+    if (!selectedSnippet) return;
+    try {
+      await api.snippetRemove(selectedSnippet);
+      setSnippetStatus(`deleted ${selectedSnippet}`);
+      setSelectedSnippet("");
+      await refreshSnippets();
+    } catch (err) {
+      setError(toCommandError(err));
+    }
+  }, [selectedSnippet, refreshSnippets]);
+
   return (
     <Section
       id="script"
@@ -200,6 +256,50 @@ export default function ScriptSection({ onGoToTopology }: PanelProps) {
       )}
 
       {error && <ErrorAlert title="Script failed" error={error} />}
+
+      <div className="script__snippets" role="group" aria-label="Saved snippets">
+        <select
+          className="select"
+          aria-label="Saved snippets"
+          value={selectedSnippet}
+          disabled={running}
+          onChange={(event) => setSelectedSnippet(event.target.value)}
+        >
+          <option value="">Saved snippets…</option>
+          {snippets.map((snippet) => (
+            <option key={snippet.id} value={snippet.name}>
+              {snippet.name}
+            </option>
+          ))}
+        </select>
+        <Button onClick={loadSnippet} disabled={running || !selectedSnippet}>
+          Load
+        </Button>
+        <input
+          className="input"
+          type="text"
+          placeholder="Snippet name"
+          aria-label="Snippet name"
+          value={snippetName}
+          disabled={running}
+          onChange={(event) => setSnippetName(event.target.value)}
+        />
+        <Button onClick={() => void saveSnippet()} disabled={running}>
+          Save snippet
+        </Button>
+        <Button
+          variant="danger"
+          onClick={() => void deleteSnippet()}
+          disabled={running || !selectedSnippet}
+        >
+          Delete
+        </Button>
+        {snippetStatus && (
+          <span className="script__hint" aria-live="polite">
+            {snippetStatus}
+          </span>
+        )}
+      </div>
 
       <div className="script">
         <div className="script__editor">

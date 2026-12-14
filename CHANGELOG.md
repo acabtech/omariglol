@@ -23,6 +23,10 @@ semantic versioning.
   through the embedded engine. The core `SnippetLibrary` is the same store the
   desktop and daemon can use, with unique names, corrupt-file-tolerant loading
   and one JSON file per snippet.
+- **Snippet library in the desktop Script panel.** A strip above the editor
+  lists saved snippets, loads one into the editor, saves the current source
+  under a name (add or update) and deletes the selected one, backed by the
+  `snippet_list`/`snippet_save`/`snippet_remove` Tauri commands.
 - **USB capture scaffolding for non-SCPI instruments.** A `CaptureSource`
   trait with bounded sample blocks (`capture`), the SUMP protocol core
   (command encoding, metadata parsing, sample and run-length decoding) and

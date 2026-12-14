@@ -43,6 +43,7 @@ use omariglol_core::netconfig::{self, NetworkConfig};
 use omariglol_core::preset::Preset;
 use omariglol_core::rule::Rule;
 use omariglol_core::screenshot::{self, ImageFormat, Screenshot};
+use omariglol_core::snippets::{Snippet, SnippetLibrary};
 use omariglol_core::timeline::{TimelineEvent, TimelineEventKind};
 use omariglol_core::trigger::Trigger;
 use omariglol_core::workspace::{
@@ -2017,6 +2018,45 @@ pub async fn cancel_script(state: State<'_, WorkspaceState>) -> CommandResult<()
         flag.store(true, Ordering::Relaxed);
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Snippets (the saved script library)
+// ---------------------------------------------------------------------------
+
+/// The saved snippets, newest edits included.
+#[tauri::command]
+pub fn snippet_list() -> CommandResult<Vec<Snippet>> {
+    Ok(SnippetLibrary::open_default()?.list().to_vec())
+}
+
+/// Save `code` under `name`: update the existing snippet or add a new one.
+/// Returns the snippet id.
+#[tauri::command]
+pub fn snippet_save(
+    name: String,
+    code: String,
+    description: Option<String>,
+) -> CommandResult<String> {
+    let mut library = SnippetLibrary::open_default()?;
+    let id = match library.get(&name) {
+        Some(existing) => {
+            let id = existing.id.clone();
+            library.update_code(&id, code)?;
+            id
+        }
+        None => library.add(name, code)?,
+    };
+    if let Some(description) = description {
+        library.set_description(&id, Some(description))?;
+    }
+    Ok(id)
+}
+
+/// Delete a snippet by name or id. Returns whether it existed.
+#[tauri::command]
+pub fn snippet_remove(name: String) -> CommandResult<bool> {
+    Ok(SnippetLibrary::open_default()?.remove(&name)?)
 }
 
 /// Build a target from a connect request. Kept separate so the conversion is

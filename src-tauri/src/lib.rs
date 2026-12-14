@@ -86,6 +86,10 @@ pub fn run() {
             commands::cancel_benchmark,
             commands::run_script,
             commands::cancel_script,
+            // Saved snippets.
+            commands::snippet_list,
+            commands::snippet_save,
+            commands::snippet_remove,
         ])
         .run(tauri::generate_context!())
         .expect("error while running omariglol");

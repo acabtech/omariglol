@@ -104,10 +104,15 @@ impl WorkspaceData {
         id: &InstrumentId,
         update: &InstrumentUpdate,
     ) -> PyResult<InstrumentId> {
-        let new_id = self
-            .inner
-            .update_instrument(id, update)
-            .ok_or_else(|| PyKeyError::new_err(format!("cannot update instrument '{id}'")))?;
+        let new_id = match self.inner.update_instrument(id, update) {
+            Some(new_id) => new_id,
+            None if self.inner.instrument(id).is_some() => {
+                return Err(PyValueError::new_err(format!(
+                    "cannot apply that configuration to '{id}': the transport does not match the device, or the new id collides"
+                )));
+            }
+            None => return Err(PyKeyError::new_err(format!("no instrument '{id}'"))),
+        };
         if &new_id != id {
             if let Some(session) = self.sessions.remove(id) {
                 self.sessions.insert(new_id.clone(), session);

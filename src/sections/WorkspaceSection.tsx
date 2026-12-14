@@ -22,6 +22,8 @@ interface InstrumentDraft {
   transport: Transport;
   port: string;
   timeout: string;
+  /** USB instruments can only use the USBTMC transport, and vice versa. */
+  usb: boolean;
 }
 
 /** Parse an optional port field, rejecting anything outside 1..=65535. */
@@ -64,6 +66,7 @@ export default function WorkspaceSection() {
     transport: "vxi11",
     port: "",
     timeout: "3",
+    usb: false,
   });
 
   const startEdit = useCallback((instrument: InstrumentView) => {
@@ -73,6 +76,7 @@ export default function WorkspaceSection() {
       transport: instrument.transport,
       port: instrument.port != null ? String(instrument.port) : "",
       timeout: String(instrument.timeout_secs),
+      usb: instrument.address.startsWith("usb:"),
     });
   }, []);
 
@@ -346,9 +350,15 @@ export default function WorkspaceSection() {
                     }))
                   }
                 >
-                  <option value="vxi11">VXI-11</option>
-                  <option value="raw">Raw TCP</option>
-                  <option value="usb">USB (USBTMC)</option>
+                  <option value="vxi11" disabled={draft.usb}>
+                    VXI-11
+                  </option>
+                  <option value="raw" disabled={draft.usb}>
+                    Raw TCP
+                  </option>
+                  <option value="usb" disabled={!draft.usb}>
+                    USB (USBTMC)
+                  </option>
                 </Select>
               </Field>
               <Field label="Port" htmlFor="instrument-edit-port">

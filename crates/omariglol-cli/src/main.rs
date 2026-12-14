@@ -1768,7 +1768,7 @@ fn cmd_workspace(args: WorkspaceArgs) -> anyhow::Result<()> {
                 .update_instrument(&instrument_id, &update)
                 .ok_or_else(|| {
                     anyhow::anyhow!(
-                        "could not update '{instrument}' (unknown instrument or an id collision)"
+                        "could not update '{instrument}' (unknown instrument, an id collision, or a transport the device does not support)"
                     )
                 })?;
             manager.save(&id)?;

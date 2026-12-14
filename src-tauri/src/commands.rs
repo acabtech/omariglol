@@ -945,34 +945,48 @@ pub async fn workspace_update_instrument(
         clear_port: request.clear_port,
         timeout_secs: request.timeout_secs,
     };
+    let connection_changed = update.transport.is_some()
+        || update.port.is_some()
+        || update.clear_port
+        || update.timeout_secs.is_some();
     let (view, new_id) = {
         let mut manager = state.manager.lock().unwrap();
         let workspace = manager.active_mut().ok_or_else(no_workspace)?;
-        let new_id = workspace
-            .update_instrument(&id, &update)
-            .ok_or_else(|| no_instrument(&id))?;
+        let new_id = workspace.update_instrument(&id, &update).ok_or_else(|| {
+            if workspace.instrument(&id).is_some() {
+                CommandError::new(
+                    "invalid",
+                    format!(
+                        "cannot apply that configuration to {id}: the transport does not match the device, or the new id collides"
+                    ),
+                )
+            } else {
+                no_instrument(&id)
+            }
+        })?;
         let instrument = workspace
             .instrument(&new_id)
             .ok_or_else(|| no_instrument(&new_id))?;
         (InstrumentView::from(instrument), new_id)
     };
-    // A transport change re-keys the instrument; keep its live connection
-    // attached to the new id (the manager lock is released first).
-    if new_id != id {
-        let target = {
-            let manager = state.manager.lock().unwrap();
-            manager
-                .active()
-                .and_then(|workspace| workspace.instrument(&new_id))
-                .map(target_for)
-        };
-        let mut sessions = state.sessions.lock().unwrap();
-        if let Some(mut connection) = sessions.remove(&id) {
-            connection.instrument_id = new_id.clone();
-            if let Some(target) = target {
-                connection.target = target;
+    // A live connection was opened with the old transport/port/timeout, so it
+    // no longer matches the configuration. Close it and show the instrument as
+    // disconnected rather than keeping a stale session under the new id.
+    if connection_changed {
+        {
+            let mut sessions = state.sessions.lock().unwrap();
+            for key in [&id, &new_id] {
+                if let Some(mut connection) = sessions.remove(key) {
+                    connection.close();
+                }
             }
-            sessions.insert(new_id, connection);
+        }
+        let mut manager = state.manager.lock().unwrap();
+        if let Some(workspace) = manager.active_mut() {
+            if let Some(instrument) = workspace.instrument_mut(&new_id) {
+                instrument.mark_disconnected();
+                instrument.last_error = None;
+            }
         }
     }
     save_active_workspace(&state)?;

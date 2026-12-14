@@ -13,7 +13,9 @@ semantic versioning.
 - Desktop undo refuses to restore a stale snapshot: an edit or connection made
   after the undoable action is never silently reverted.
 - The desktop Workspace editor validates the port (`1..=65535`) and timeout
-  before saving, and stays open when the save fails.
+  before saving, and stays open when the save fails. Editing the transport,
+  port or timeout closes any live connection so the next connect uses the new
+  target, and a transport the device does not support is rejected.
 - `riglol workspace edit` with no options now reports that there is nothing to
   change instead of rewriting the workspace unchanged.
 - `Workspace.create()` in Python writes the workspace to disk immediately, and

@@ -238,6 +238,12 @@ impl Workspace {
         let transport = update
             .transport
             .unwrap_or(self.instruments[index].config.transport);
+        // A USB instrument is only reachable over USBTMC, and a network
+        // instrument has no USB selector: refuse the mismatch instead of
+        // storing a configuration that can never connect.
+        if (transport == Transport::Usb) != self.instruments[index].device.usb.is_some() {
+            return None;
+        }
         let new_id = InstrumentId::from_device(&self.instruments[index].device, transport);
         if new_id != *id && self.instrument(&new_id).is_some() {
             return None;
@@ -851,6 +857,29 @@ mod tests {
         };
         assert_eq!(workspace.update_instrument(&raw, &update), None);
         assert!(workspace.instrument(&raw).is_some());
+    }
+
+    #[test]
+    fn test_update_instrument_rejects_transport_the_device_lacks() {
+        let mut workspace = Workspace::new("Transport check");
+        let net = workspace.add_instrument(device("192.168.1.50"));
+        let usb =
+            workspace.add_instrument(Device::usb(crate::device::UsbSelector::new(0x1AB1, 0x04CE)));
+
+        let to_usb = InstrumentUpdate {
+            transport: Some(Transport::Usb),
+            ..InstrumentUpdate::default()
+        };
+        assert_eq!(workspace.update_instrument(&net, &to_usb), None);
+
+        let to_raw = InstrumentUpdate {
+            transport: Some(Transport::Raw),
+            ..InstrumentUpdate::default()
+        };
+        assert_eq!(workspace.update_instrument(&usb, &to_raw), None);
+
+        // The matching transport still works.
+        assert!(workspace.update_instrument(&net, &to_raw).is_some());
     }
 
     #[test]

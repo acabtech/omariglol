@@ -1,25 +1,33 @@
 /**
  * Omawave panel (plans/0.2.0-usb-omawave.md §M7–M8).
  *
- * Opens a raw sample file as a capture source, streams it through the bounded
- * capture session (progress arrives as `capture:progress` events) and shows
- * the downsampled result in the Omawave canvas. The view window (`start..end`)
- * is what zooming and panning change: the canvas re-renders that window from
- * the same file, so zooming reveals real samples instead of stretching pixels.
+ * Loads either a raw digital sample file through the bounded capture session
+ * or an analog waveform CSV, and shows the downsampled result in the Omawave
+ * canvas. The view window (`start..end`) is what zooming and panning change:
+ * the canvas re-renders that window from the source, so zooming reveals real
+ * samples instead of stretching pixels.
  */
 
 import { useCallback, useEffect, useState } from "react";
 
-import { Field, NumberInput, TextInput } from "@/components/Field";
+import { Field, NumberInput, Select, TextInput } from "@/components/Field";
 import { Omawave } from "@/components/Omawave";
 import { Section } from "@/components/Section";
 import { Button, ErrorAlert, ProgressBar } from "@/components/ui";
 import * as api from "@/lib/api";
 import { toCommandError } from "@/lib/api";
-import type { CaptureProgress, CommandError, DigitalRender } from "@/lib/types";
+import type {
+  AnalogRender,
+  CaptureProgress,
+  CommandError,
+  DigitalRender,
+} from "@/lib/types";
 
-/** One opened sample file; re-renders reuse it. */
+type Mode = "digital" | "analog";
+
+/** One opened source; re-renders reuse it. */
 interface CaptureInput {
+  mode: Mode;
   path: string;
   channels: number;
   sampleRate: number;
@@ -29,6 +37,7 @@ interface CaptureInput {
 const MIN_WINDOW = 16;
 
 export default function OmawaveSection() {
+  const [mode, setMode] = useState<Mode>("digital");
   const [path, setPath] = useState("");
   const [channels, setChannels] = useState(8);
   const [sampleRate, setSampleRate] = useState(1_000_000);
@@ -38,6 +47,7 @@ export default function OmawaveSection() {
   const [view, setView] = useState<{ start: number; end: number } | null>(null);
   const [trigger, setTrigger] = useState<number | null>(null);
   const [render, setRender] = useState<DigitalRender | null>(null);
+  const [analog, setAnalog] = useState<AnalogRender | null>(null);
   const [cursor, setCursor] = useState<number | null>(null);
   const [progress, setProgress] = useState<CaptureProgress | null>(null);
   const [busy, setBusy] = useState(false);
@@ -66,23 +76,42 @@ export default function OmawaveSection() {
       setBusy(true);
       void (async () => {
         try {
-          const next = await api.captureRenderFile({
-            path: capture.path,
-            channels: capture.channels,
-            sample_rate_hz: capture.sampleRate,
-            width,
-            start: view?.start,
-            end: view?.end,
-            trigger: trigger ?? undefined,
-          });
-          setRender(next);
-          setView(
-            (current) =>
-              current ?? {
-                start: next.start,
-                end: Math.max(next.start + 1, next.end),
-              },
-          );
+          if (capture.mode === "digital") {
+            const next = await api.captureRenderFile({
+              path: capture.path,
+              channels: capture.channels,
+              sample_rate_hz: capture.sampleRate,
+              width,
+              start: view?.start,
+              end: view?.end,
+              trigger: trigger ?? undefined,
+            });
+            setRender(next);
+            setAnalog(null);
+            setView(
+              (current) =>
+                current ?? {
+                  start: next.start,
+                  end: Math.max(next.start + 1, next.end),
+                },
+            );
+          } else {
+            const next = await api.waveformRenderFile({
+              path: capture.path,
+              width,
+              start: view?.start,
+              end: view?.end,
+            });
+            setAnalog(next);
+            setRender(null);
+            setView(
+              (current) =>
+                current ?? {
+                  start: next.start,
+                  end: Math.max(next.start + 1, next.end),
+                },
+            );
+          }
         } catch (err) {
           setError(toCommandError(err));
         } finally {
@@ -98,50 +127,53 @@ export default function OmawaveSection() {
     if (!file) return;
     setError(null);
     setRender(null);
+    setAnalog(null);
     setView(null);
     setTrigger(null);
     setCursor(null);
     setProgress(null);
-    setCapture({ path: file, channels, sampleRate });
-  }, [path, channels, sampleRate]);
+    setCapture({ mode, path: file, channels, sampleRate });
+  }, [mode, path, channels, sampleRate]);
+
+  const totalSamples = render?.samples ?? analog?.samples ?? 0;
 
   const zoom = useCallback(
     (factor: number, anchor?: number) => {
       setView((current) => {
-        if (!current || !render || render.samples === 0) return current;
+        if (!current || totalSamples === 0) return current;
         const span = current.end - current.start;
         const at = anchor ?? Math.round((current.start + current.end) / 2);
         const nextSpan = Math.max(
           MIN_WINDOW,
-          Math.min(render.samples, Math.round(span * factor)),
+          Math.min(totalSamples, Math.round(span * factor)),
         );
         const fraction = span > 0 ? (at - current.start) / span : 0.5;
         let start = Math.round(at - fraction * nextSpan);
-        start = Math.max(0, Math.min(start, render.samples - nextSpan));
+        start = Math.max(0, Math.min(start, totalSamples - nextSpan));
         return { start, end: start + nextSpan };
       });
     },
-    [render],
+    [totalSamples],
   );
 
   const pan = useCallback(
     (delta: number) => {
       setView((current) => {
-        if (!current || !render) return current;
+        if (!current || totalSamples === 0) return current;
         const span = current.end - current.start;
         const start = Math.max(
           0,
-          Math.min(current.start + delta, render.samples - span),
+          Math.min(current.start + delta, totalSamples - span),
         );
         return { start, end: start + span };
       });
     },
-    [render],
+    [totalSamples],
   );
 
   const fit = useCallback(() => {
-    if (render) setView({ start: 0, end: render.samples });
-  }, [render]);
+    if (totalSamples > 0) setView({ start: 0, end: totalSamples });
+  }, [totalSamples]);
 
   const span = view ? view.end - view.start : 0;
   const step = Math.max(1, Math.round(span / 4));
@@ -149,54 +181,75 @@ export default function OmawaveSection() {
     progress && progress.total
       ? Math.min(100, Math.round((progress.samples / progress.total) * 100))
       : null;
+  const digital = capture?.mode !== "analog";
 
   return (
     <Section
       id="omawave"
       title="Omawave"
-      description="View a logic capture from a raw sample file."
+      description="View a digital capture or an analog waveform file."
       actions={
         <Button
           variant="primary"
           onClick={load}
           disabled={busy || !path.trim()}
         >
-          {busy ? "Capturing…" : "Render"}
+          {busy ? "Loading…" : "Render"}
         </Button>
       }
     >
       {error && <ErrorAlert title="Capture failed" error={error} />}
 
       <div className="omawave__controls">
+        <Field label="Source" htmlFor="omawave-mode">
+          <Select
+            id="omawave-mode"
+            value={mode}
+            onChange={(event) => setMode(event.target.value as Mode)}
+          >
+            <option value="digital">Digital sample file</option>
+            <option value="analog">Analog waveform CSV</option>
+          </Select>
+        </Field>
         <Field
-          label="Sample file"
+          label="File"
           htmlFor="omawave-path"
-          help="Raw interleaved bytes, one per time step (SUMP wire format)."
+          help={
+            digital
+              ? "Raw interleaved bytes, one per time step (SUMP wire format)."
+              : "A time_s,voltage_v CSV, as `riglol capture --csv` writes."
+          }
         >
           <TextInput
             id="omawave-path"
             value={path}
-            placeholder="/tmp/capture.bin"
+            placeholder={digital ? "/tmp/capture.bin" : "/tmp/ch1.csv"}
             onChange={(event) => setPath(event.target.value)}
           />
         </Field>
-        <Field label="Channels" htmlFor="omawave-channels">
-          <NumberInput
-            id="omawave-channels"
-            min={1}
-            max={8}
-            value={channels}
-            onChange={(event) => setChannels(Number(event.target.value) || 1)}
-          />
-        </Field>
-        <Field label="Sample rate (Hz)" htmlFor="omawave-rate">
-          <NumberInput
-            id="omawave-rate"
-            min={1}
-            value={sampleRate}
-            onChange={(event) => setSampleRate(Number(event.target.value) || 1)}
-          />
-        </Field>
+        {digital && (
+          <Field label="Channels" htmlFor="omawave-channels">
+            <NumberInput
+              id="omawave-channels"
+              min={1}
+              max={8}
+              value={channels}
+              onChange={(event) => setChannels(Number(event.target.value) || 1)}
+            />
+          </Field>
+        )}
+        {digital && (
+          <Field label="Sample rate (Hz)" htmlFor="omawave-rate">
+            <NumberInput
+              id="omawave-rate"
+              min={1}
+              value={sampleRate}
+              onChange={(event) =>
+                setSampleRate(Number(event.target.value) || 1)
+              }
+            />
+          </Field>
+        )}
         <Field label="Width (columns)" htmlFor="omawave-width">
           <NumberInput
             id="omawave-width"
@@ -208,33 +261,40 @@ export default function OmawaveSection() {
       </div>
 
       <div className="omawave__toolbar">
-        <Button onClick={() => zoom(0.5)} disabled={!render}>
+        <Button onClick={() => zoom(0.5)} disabled={!render && !analog}>
           Zoom in
         </Button>
-        <Button onClick={() => zoom(2)} disabled={!render}>
+        <Button onClick={() => zoom(2)} disabled={!render && !analog}>
           Zoom out
         </Button>
-        <Button onClick={fit} disabled={!render}>
+        <Button onClick={fit} disabled={totalSamples === 0}>
           Fit
         </Button>
-        <Button onClick={() => pan(-step)} disabled={!render}>
+        <Button onClick={() => pan(-step)} disabled={totalSamples === 0}>
           ◀ Pan
         </Button>
-        <Button onClick={() => pan(step)} disabled={!render}>
+        <Button onClick={() => pan(step)} disabled={totalSamples === 0}>
           Pan ▶
         </Button>
-        <Button
-          onClick={() => setTrigger(cursor)}
-          disabled={cursor === null}
-        >
-          Trigger at cursor
-        </Button>
-        <Button onClick={() => setTrigger(null)} disabled={trigger === null}>
-          Clear trigger
-        </Button>
-        {view && render && (
+        {digital && (
+          <>
+            <Button
+              onClick={() => setTrigger(cursor)}
+              disabled={cursor === null}
+            >
+              Trigger at cursor
+            </Button>
+            <Button
+              onClick={() => setTrigger(null)}
+              disabled={trigger === null}
+            >
+              Clear trigger
+            </Button>
+          </>
+        )}
+        {view && totalSamples > 0 && (
           <span className="panel__count mono">
-            {view.start}–{view.end} of {render.samples}
+            {view.start}–{view.end} of {totalSamples}
           </span>
         )}
       </div>
@@ -255,6 +315,7 @@ export default function OmawaveSection() {
 
       <Omawave
         render={render}
+        analog={analog}
         cursor={cursor}
         onCursor={setCursor}
         onZoom={zoom}

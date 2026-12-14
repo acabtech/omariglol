@@ -92,6 +92,7 @@ pub fn run() {
             commands::snippet_remove,
             // Digital capture (Omawave).
             commands::capture_render_file,
+            commands::waveform_render_file,
         ])
         .run(tauri::generate_context!())
         .expect("error while running omariglol");

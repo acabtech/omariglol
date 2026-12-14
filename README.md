@@ -98,7 +98,7 @@ The desktop app is a workspace-aware workbench with these panels:
 | Benchmark | implemented | Throughput measurement with live samples |
 | Timeline | implemented | Shared event log across instruments |
 | Script | implemented | Python editor, streaming console and live charts, with a saved snippet library |
-| Omawave | implemented | Digital waveform view: stream a raw sample file with progress, draw channels with a time ruler, zoom/pan the view window, mark a trigger and click for a cursor |
+| Omawave | implemented | Waveform view: stream a raw digital sample file with progress, or open an analog CSV; time ruler, zoom/pan window, trigger marker, cursor |
 
 ## Omarchy integration
 

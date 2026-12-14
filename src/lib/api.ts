@@ -12,6 +12,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 import type {
+  AnalogRender,
   BenchmarkReport,
   BenchmarkSample,
   CachedInstrument,
@@ -485,6 +486,21 @@ export function onCaptureProgress(
   return listen<CaptureProgress>("capture:progress", (event) =>
     handler(event.payload),
   );
+}
+
+/** Request for an analog waveform CSV render. */
+export interface AnalogFileRequest {
+  path: string;
+  width: number;
+  start?: number;
+  end?: number;
+}
+
+/** Read a waveform CSV (`time_s,voltage_v`) and render it for Omawave. */
+export function waveformRenderFile(
+  request: AnalogFileRequest,
+): Promise<AnalogRender> {
+  return invoke<AnalogRender>("waveform_render_file", { request });
 }
 
 /* -------------------------------------------------------------------------

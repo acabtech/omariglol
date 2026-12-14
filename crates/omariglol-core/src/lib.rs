@@ -109,9 +109,9 @@ pub use snippets::{Snippet, SnippetLibrary};
 pub use timeline::{Timeline, TimelineEvent, TimelineEventKind};
 pub use trigger::{Trigger, TriggerError, TriggerState};
 pub use waveform::{
-    CaptureOptions, DigitalRender, DigitalTrace, DigitalWaveform, MAX_DIGITAL_SAMPLES,
-    RenderColumn, RenderTrace, Waveform, WaveformFormat, WaveformMode, WaveformPreamble,
-    WordByteOrder, capture as capture_waveform,
+    AnalogColumn, AnalogRender, AnalogRenderTrace, CaptureOptions, DigitalRender, DigitalTrace,
+    DigitalWaveform, MAX_DIGITAL_SAMPLES, RenderColumn, RenderTrace, Waveform, WaveformFormat,
+    WaveformMode, WaveformPreamble, WordByteOrder, capture as capture_waveform,
 };
 pub use workspace::{Workspace, WorkspaceId, WorkspaceManager, WorkspaceMetadata};
 

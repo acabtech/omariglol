@@ -305,6 +305,33 @@ export interface CaptureProgress {
   total: number | null;
 }
 
+/** One rendered column of an analog trace. */
+export interface AnalogColumn {
+  min: number;
+  max: number;
+}
+
+/** A rendered analog channel: one column per horizontal pixel. */
+export interface AnalogRenderTrace {
+  channel: number;
+  columns: AnalogColumn[];
+}
+
+/** A downsampled analog waveform ready to draw. */
+export interface AnalogRender {
+  source: string;
+  sample_rate_hz: number;
+  samples: number;
+  start: number;
+  end: number;
+  width: number;
+  /** Smallest value in the window, for vertical scaling. */
+  min: number;
+  /** Largest value in the window, for vertical scaling. */
+  max: number;
+  traces: AnalogRenderTrace[];
+}
+
 /**
  * The workbench panels, in navigation order.
  *

@@ -271,6 +271,81 @@ impl Waveform {
             .map(move |(index, voltage)| (self.time_at(index), *voltage))
     }
 
+    /// The sample rate implied by the preamble, in hertz.
+    pub fn sample_rate_hz(&self) -> f64 {
+        if self.preamble.x_increment > 0.0 {
+            1.0 / self.preamble.x_increment
+        } else {
+            0.0
+        }
+    }
+
+    /// Parse the two-column CSV [`write_csv`](Self::write_csv) emits
+    /// (`time_s,voltage_v`).
+    ///
+    /// The preamble is reconstructed from the data: `x_origin` is the first
+    /// timestamp and `x_increment` the average spacing, so a saved capture can
+    /// be opened again without its JSON sidecar.
+    pub fn from_csv(text: &str) -> Result<Self> {
+        let mut times = Vec::new();
+        let mut values = Vec::new();
+        for (index, line) in text.lines().enumerate() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if index == 0 && line.starts_with("time_s") {
+                continue;
+            }
+            let mut fields = line.split(',');
+            let time = fields
+                .next()
+                .and_then(|field| field.trim().parse::<f64>().ok());
+            let value = fields
+                .next()
+                .and_then(|field| field.trim().parse::<f64>().ok());
+            match (time, value) {
+                (Some(time), Some(value)) if time.is_finite() && value.is_finite() => {
+                    times.push(time);
+                    values.push(value);
+                }
+                _ => {
+                    return Err(Error::Malformed(format!(
+                        "CSV line {} is not 'time_s,voltage_v': {line:?}",
+                        index + 1
+                    )));
+                }
+            }
+        }
+        if values.is_empty() {
+            return Err(Error::Malformed("waveform CSV has no samples".to_string()));
+        }
+        let x_increment = if times.len() > 1 {
+            (times[times.len() - 1] - times[0]) / (times.len() - 1) as f64
+        } else {
+            1.0
+        };
+        Ok(Self {
+            source: "csv".to_string(),
+            mode: WaveformMode::Raw,
+            format: WaveformFormat::Ascii,
+            preamble: WaveformPreamble {
+                format_code: 2,
+                type_code: 0,
+                points: values.len() as u64,
+                count: 1,
+                x_increment,
+                x_origin: times[0],
+                x_reference: 0.0,
+                y_increment: 1.0,
+                y_origin: 0.0,
+                y_reference: 0.0,
+            },
+            samples: values,
+            chunks: 1,
+        })
+    }
+
     /// Write the waveform as a two-column CSV (`time_s,voltage_v`).
     pub fn write_csv(&self, path: &Path) -> Result<()> {
         let file = File::create(path)?;
@@ -835,6 +910,156 @@ impl DigitalRender {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Analog render
+// ---------------------------------------------------------------------------
+
+/// One rendered column of an analog trace: the value range it covers.
+///
+/// Keeping the minimum and maximum (rather than one value) means a fast
+/// transient is still visible when thousands of samples share a column.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct AnalogColumn {
+    /// Smallest value in the column.
+    pub min: f64,
+    /// Largest value in the column.
+    pub max: f64,
+}
+
+impl AnalogColumn {
+    /// The middle of the column's range, for drawing a trend line.
+    pub fn mid(&self) -> f64 {
+        (self.min + self.max) / 2.0
+    }
+}
+
+/// A rendered analog channel: one column per horizontal pixel.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AnalogRenderTrace {
+    /// Channel index (0 for a single-channel capture).
+    pub channel: u8,
+    /// The columns, oldest first.
+    pub columns: Vec<AnalogColumn>,
+}
+
+/// A downsampled analog waveform ready to draw.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AnalogRender {
+    /// The capture source (e.g. `CHAN1` or `csv`).
+    pub source: String,
+    /// Sample rate in hertz.
+    pub sample_rate_hz: f64,
+    /// Total samples in the capture (not just the rendered window).
+    pub samples: usize,
+    /// First sample shown.
+    pub start: usize,
+    /// One past the last sample shown.
+    pub end: usize,
+    /// Columns per trace.
+    pub width: usize,
+    /// Smallest value in the window, for scaling the view.
+    pub min: f64,
+    /// Largest value in the window, for scaling the view.
+    pub max: f64,
+    /// One trace per channel.
+    pub traces: Vec<AnalogRenderTrace>,
+}
+
+impl AnalogRender {
+    /// Samples covered by the window.
+    pub fn window(&self) -> usize {
+        self.end.saturating_sub(self.start)
+    }
+
+    /// True when `sample` is inside the rendered window.
+    pub fn contains(&self, sample: usize) -> bool {
+        sample >= self.start && sample < self.end
+    }
+}
+
+impl Waveform {
+    /// Render the whole capture to `width` columns.
+    pub fn render(&self, width: usize) -> AnalogRender {
+        self.render_window(0, self.samples.len(), width)
+    }
+
+    /// Render the sample window `start..end` to `width` columns.
+    ///
+    /// The window is clamped to the capture and `width` to the window length.
+    /// Each column carries the minimum and maximum value it covers, and the
+    /// render carries the overall range for vertical scaling.
+    pub fn render_window(&self, start: usize, end: usize, width: usize) -> AnalogRender {
+        let samples = self.samples.len();
+        if samples == 0 {
+            return AnalogRender {
+                source: self.source.clone(),
+                sample_rate_hz: self.sample_rate_hz(),
+                samples: 0,
+                start: 0,
+                end: 0,
+                width: 0,
+                min: 0.0,
+                max: 0.0,
+                traces: vec![AnalogRenderTrace {
+                    channel: 0,
+                    columns: Vec::new(),
+                }],
+            };
+        }
+        let start = start.min(samples - 1);
+        let end = end.clamp(start + 1, samples);
+        let span = end - start;
+        let width = width.clamp(1, span);
+        let mut columns = vec![
+            AnalogColumn {
+                min: f64::INFINITY,
+                max: f64::NEG_INFINITY,
+            };
+            width
+        ];
+        for (offset, value) in self.samples[start..end].iter().enumerate() {
+            let column = offset * width / span;
+            let value = *value;
+            if !value.is_finite() {
+                continue;
+            }
+            let cell = &mut columns[column];
+            cell.min = cell.min.min(value);
+            cell.max = cell.max.max(value);
+        }
+        // A column that held only non-finite values becomes a flat zero
+        // rather than poisoning the view's scale.
+        for column in &mut columns {
+            if !column.min.is_finite() || !column.max.is_finite() {
+                column.min = 0.0;
+                column.max = 0.0;
+            }
+        }
+        let min = columns
+            .iter()
+            .map(|column| column.min)
+            .fold(f64::INFINITY, f64::min);
+        let max = columns
+            .iter()
+            .map(|column| column.max)
+            .fold(f64::NEG_INFINITY, f64::max);
+        AnalogRender {
+            source: self.source.clone(),
+            sample_rate_hz: self.sample_rate_hz(),
+            samples,
+            start,
+            end,
+            width,
+            min,
+            max,
+            traces: vec![AnalogRenderTrace {
+                channel: 0,
+                columns,
+            }],
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1375,5 +1600,108 @@ mod tests {
         let render = empty.render_window(0, 4, 8, Some(1));
         assert_eq!((render.start, render.end, render.width), (0, 0, 0));
         assert_eq!(render.traces.len(), 2);
+    }
+
+    /// An analog waveform with one millisecond spacing.
+    fn analog(samples: Vec<f64>) -> Waveform {
+        Waveform {
+            source: "CHAN1".to_string(),
+            mode: WaveformMode::Raw,
+            format: WaveformFormat::Ascii,
+            preamble: WaveformPreamble {
+                format_code: 2,
+                type_code: 0,
+                points: samples.len() as u64,
+                count: 1,
+                x_increment: 1e-3,
+                x_origin: 0.0,
+                x_reference: 0.0,
+                y_increment: 1.0,
+                y_origin: 0.0,
+                y_reference: 0.0,
+            },
+            samples,
+            chunks: 1,
+        }
+    }
+
+    #[test]
+    fn test_render_analog_min_max() {
+        let waveform = analog(vec![0.0, 1.0, 0.0, 1.0, 2.0]);
+        let render = waveform.render(3);
+        // column = i * 3 / 5 → 0, 0, 1, 1, 2
+        assert_eq!(render.width, 3);
+        assert_eq!(render.samples, 5);
+        assert_eq!(
+            render.traces[0].columns[0],
+            AnalogColumn { min: 0.0, max: 1.0 }
+        );
+        assert_eq!(
+            render.traces[0].columns[1],
+            AnalogColumn { min: 0.0, max: 1.0 }
+        );
+        assert_eq!(
+            render.traces[0].columns[2],
+            AnalogColumn { min: 2.0, max: 2.0 }
+        );
+        assert_eq!((render.min, render.max), (0.0, 2.0));
+        assert!((render.sample_rate_hz - 1000.0).abs() < 1e-9);
+        assert_eq!(render.window(), 5);
+        assert_eq!(render.traces[0].columns[0].mid(), 0.5);
+    }
+
+    #[test]
+    fn test_render_analog_clamps_and_handles_non_finite() {
+        let waveform = analog(vec![1.0, f64::NAN, 3.0, 5.0]);
+        let render = waveform.render_window(1, 3, 10);
+        assert_eq!((render.start, render.end), (1, 3));
+        assert_eq!(render.width, 2);
+        // The NaN column is flat zero; the 3.0 one is exact.
+        assert_eq!(
+            render.traces[0].columns[0],
+            AnalogColumn { min: 0.0, max: 0.0 }
+        );
+        assert_eq!(
+            render.traces[0].columns[1],
+            AnalogColumn { min: 3.0, max: 3.0 }
+        );
+
+        // A start past the end is pulled to the last sample.
+        let render = waveform.render_window(99, 99, 5);
+        assert_eq!((render.start, render.end), (3, 4));
+        // Zero columns still yields one.
+        assert_eq!(waveform.render_window(0, 4, 0).width, 1);
+
+        let empty = analog(Vec::new());
+        let render = empty.render(8);
+        assert_eq!((render.start, render.end, render.width), (0, 0, 0));
+        assert_eq!((render.min, render.max), (0.0, 0.0));
+        assert_eq!(render.traces.len(), 1);
+    }
+
+    #[test]
+    fn test_csv_round_trip() {
+        let path = std::env::temp_dir().join(format!(
+            "omariglol-analog-{}-{}.csv",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        ));
+        let waveform = analog(vec![0.0, 1.5, -2.0]);
+        waveform.write_csv(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let parsed = Waveform::from_csv(&text).unwrap();
+        assert_eq!(parsed.samples, waveform.samples);
+        assert!((parsed.preamble.x_increment - waveform.preamble.x_increment).abs() < 1e-12);
+        assert_eq!(parsed.source, "csv");
+        std::fs::remove_file(&path).ok();
+
+        // A headerless single row works.
+        assert!(Waveform::from_csv("0.0,1.0\n").is_ok());
+        // An empty file and a malformed row are rejected.
+        assert!(Waveform::from_csv("time_s,voltage_v\n").is_err());
+        assert!(Waveform::from_csv("0.0,1.0\nnonsense\n").is_err());
     }
 }

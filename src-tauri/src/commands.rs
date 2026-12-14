@@ -47,7 +47,7 @@ use omariglol_core::screenshot::{self, ImageFormat, Screenshot};
 use omariglol_core::snippets::{Snippet, SnippetLibrary};
 use omariglol_core::timeline::{TimelineEvent, TimelineEventKind};
 use omariglol_core::trigger::Trigger;
-use omariglol_core::waveform::{DigitalRender, MAX_DIGITAL_SAMPLES};
+use omariglol_core::waveform::{AnalogRender, DigitalRender, MAX_DIGITAL_SAMPLES};
 use omariglol_core::workspace::{
     InstrumentUpdate, Workspace, WorkspaceId, WorkspaceManager, now_millis,
 };
@@ -2147,6 +2147,41 @@ pub async fn capture_render_file(
             request.end.unwrap_or(samples),
             request.width,
             request.trigger,
+        ))
+    })
+    .await
+    .map_err(join_error)?
+}
+
+/// Arguments for [`waveform_render_file`].
+#[derive(Debug, Deserialize)]
+pub struct AnalogFileRequest {
+    /// A waveform CSV (`time_s,voltage_v`), as `riglol capture --csv` writes.
+    pub path: String,
+    /// Columns to render.
+    pub width: usize,
+    /// First sample of the view window (defaults to the whole capture).
+    #[serde(default)]
+    pub start: Option<usize>,
+    /// One past the last sample of the view window.
+    #[serde(default)]
+    pub end: Option<usize>,
+}
+
+/// Read a waveform CSV and render it for Omawave.
+///
+/// This is the analog counterpart of [`capture_render_file`]: no USB stream,
+/// just a file the scope capture already wrote.
+#[tauri::command]
+pub async fn waveform_render_file(request: AnalogFileRequest) -> CommandResult<AnalogRender> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let text = std::fs::read_to_string(&request.path).map_err(Error::from)?;
+        let waveform = omariglol_core::Waveform::from_csv(&text)?;
+        let samples = waveform.len();
+        Ok(waveform.render_window(
+            request.start.unwrap_or(0),
+            request.end.unwrap_or(samples),
+            request.width,
         ))
     })
     .await

@@ -14,6 +14,13 @@ semantic versioning.
   desktop Omawave panel streams a raw sample file with `capture:progress`
   events, draws each channel on a canvas with a time ruler and channel labels,
   and places a cursor on click. The Tauri command is `capture_render_file`.
+- **Omawave analog traces.** `Waveform::render_window` gives an analog capture
+  the same windowed treatment as a digital one: per-column min/max ranges plus
+  the overall value range, with `Waveform::from_csv` reopening the
+  `time_s,voltage_v` CSV that `riglol capture --csv` writes. The Omawave panel
+  switches between digital sample files and analog CSVs, and the canvas draws
+  analog traces as a min/max envelope with a trend line on a voltage scale
+  (`waveform_render_file` Tauri command).
 - **Omawave zoom, pan and trigger marker.** `DigitalWaveform::render_window`
   renders any sample window into a fixed column count, carrying an optional
   trigger index; the Omawave view re-renders that window on wheel zoom,

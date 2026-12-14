@@ -3,6 +3,8 @@
 //! Measures how fast an instrument answers a query — the practical number that
 //! decides whether a measurement loop can run at 10 Hz or 200 Hz.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -61,6 +63,8 @@ pub struct BenchmarkOptions {
     pub max_duration: Option<Duration>,
     /// Stop early after this many consecutive failures.
     pub max_consecutive_failures: usize,
+    /// Cooperative cancellation: the run stops between round trips when set.
+    pub cancel: Option<Arc<AtomicBool>>,
 }
 
 impl Default for BenchmarkOptions {
@@ -70,6 +74,7 @@ impl Default for BenchmarkOptions {
             iterations: 25,
             max_duration: None,
             max_consecutive_failures: 5,
+            cancel: None,
         }
     }
 }
@@ -93,6 +98,13 @@ pub fn run(
     let mut bytes_received = 0usize;
 
     for iteration in 0..options.iterations {
+        if options
+            .cancel
+            .as_ref()
+            .is_some_and(|cancel| cancel.load(Ordering::Relaxed))
+        {
+            break;
+        }
         if let Some(max) = options.max_duration {
             if start.elapsed() >= max {
                 break;
@@ -374,6 +386,27 @@ mod tests {
         let report = run(&mut transport, &options, |_, _| {}).unwrap();
         assert_eq!(report.iterations, 0);
         assert_eq!(report.failures, 3);
+    }
+
+    #[test]
+    fn test_benchmark_cancels_between_round_trips() {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
+        let mut transport = MockTransport::new(vec![
+            Ok(b"a".to_vec()),
+            Ok(b"b".to_vec()),
+            Ok(b"c".to_vec()),
+        ]);
+        let options = BenchmarkOptions {
+            iterations: 3,
+            cancel: Some(cancel),
+            ..Default::default()
+        };
+        let report = run(&mut transport, &options, |_, _| {
+            flag.store(true, Ordering::Relaxed);
+        })
+        .unwrap();
+        assert_eq!(report.iterations, 1);
     }
 
     #[test]

@@ -91,6 +91,11 @@ export function discoveryInvalidate(): Promise<void> {
   return invoke<void>("discovery_invalidate");
 }
 
+/** Forget one cached discovery result by its cache key (address or USB selector). */
+export function discoveryRemove(address: string): Promise<boolean> {
+  return invoke<boolean>("discovery_remove", { address });
+}
+
 /** Detect the current network configuration. */
 export function networkConfig(): Promise<NetworkConfig> {
   return invoke<NetworkConfig>("network_config");
@@ -355,6 +360,11 @@ export function runBenchmark(
       instrument_id: instrumentId ?? null,
     },
   });
+}
+
+/** Ask a running benchmark to stop between round trips. */
+export function cancelBenchmark(): Promise<void> {
+  return invoke<void>("cancel_benchmark");
 }
 
 /** Execute a Python measurement script. Progress via `script:event`. */

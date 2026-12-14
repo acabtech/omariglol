@@ -12,7 +12,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { TextInput } from "@/components/Field";
+import { Field, TextInput } from "@/components/Field";
 import { Section } from "@/components/Section";
 import { Alert, Badge, Button, ConnectPrompt, EmptyState } from "@/components/ui";
 import * as api from "@/lib/api";
@@ -20,6 +20,14 @@ import { toCommandError } from "@/lib/api";
 import { translateError } from "@/lib/errors";
 import type { DriverCommand, InstrumentDriver, PanelProps } from "@/lib/types";
 import { useWorkspace } from "@/state/workspace";
+
+/** A translated error, including the recovery hint when there is one. */
+function describeError(err: unknown): string {
+  const translated = translateError(toCommandError(err));
+  return translated.recovery
+    ? `${translated.message} ${translated.recovery}`
+    : translated.message;
+}
 
 /** Commands promoted to the quick-action row, in order. */
 const QUICK_ACTIONS = [
@@ -39,6 +47,7 @@ export default function InstrumentSection({ onGoToTopology }: PanelProps) {
   const [results, setResults] = useState<Record<string, string>>({});
   const [args, setArgs] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<string | null>(null);
+  const [filter, setFilter] = useState("");
 
   const connected = selected?.state === "connected";
 
@@ -55,7 +64,7 @@ export default function InstrumentSection({ onGoToTopology }: PanelProps) {
         const loaded = await api.instrumentDriver(selected.id);
         if (!disposed) setDriver(loaded);
       } catch (err) {
-        if (!disposed) setError(translateError(toCommandError(err)).message);
+        if (!disposed) setError(describeError(err));
       } finally {
         if (!disposed) setLoading(false);
       }
@@ -81,7 +90,7 @@ export default function InstrumentSection({ onGoToTopology }: PanelProps) {
         }
         await refreshTimeline();
       } catch (err) {
-        setError(translateError(toCommandError(err)).message);
+        setError(describeError(err));
       } finally {
         setBusy(null);
       }
@@ -91,15 +100,23 @@ export default function InstrumentSection({ onGoToTopology }: PanelProps) {
 
   const groups = useMemo(() => {
     if (!driver) return [];
+    const needle = filter.trim().toLowerCase();
+    const matches = (command: DriverCommand) =>
+      !needle ||
+      command.name.toLowerCase().includes(needle) ||
+      command.scpi.toLowerCase().includes(needle) ||
+      command.group.toLowerCase().includes(needle) ||
+      command.description.toLowerCase().includes(needle);
     const map = new Map<string, DriverCommand[]>();
     for (const command of driver.commands) {
+      if (!matches(command)) continue;
       const key = command.group || "other";
       const list = map.get(key);
       if (list) list.push(command);
       else map.set(key, [command]);
     }
     return Array.from(map.entries());
-  }, [driver]);
+  }, [driver, filter]);
 
   const quick = useMemo(
     () =>
@@ -172,9 +189,20 @@ export default function InstrumentSection({ onGoToTopology }: PanelProps) {
                 </div>
               )}
 
+              <Field label="Filter operations" htmlFor="instrument-filter">
+                <TextInput
+                  id="instrument-filter"
+                  placeholder="measure, trigger, :WAV…"
+                  value={filter}
+                  onChange={(event) => setFilter(event.target.value)}
+                />
+              </Field>
+
               {groups.length === 0 ? (
                 <EmptyState title="No commands">
-                  This instrument's driver exposes no named operations.
+                  {filter.trim()
+                    ? `No operation matches “${filter.trim()}”.`
+                    : "This instrument's driver exposes no named operations."}
                 </EmptyState>
               ) : (
                 groups.map(([group, commands]) => (

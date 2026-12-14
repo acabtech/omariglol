@@ -10,10 +10,9 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { Field, TextInput } from "@/components/Field";
 import { Section } from "@/components/Section";
-import { Alert, Button, ConnectPrompt, Disclosure } from "@/components/ui";
+import { Button, ConnectPrompt, Disclosure, ErrorAlert } from "@/components/ui";
 import { useAsyncAction } from "@/hooks/useAsyncAction";
 import * as api from "@/lib/api";
-import { translateError } from "@/lib/errors";
 import { fileTimestamp, idnLabel } from "@/lib/format";
 import { matchProfile } from "@/lib/profiles";
 import type { PanelProps, Screenshot } from "@/lib/types";
@@ -98,8 +97,6 @@ export default function ScreenshotSection({ onGoToTopology }: PanelProps) {
     return () => window.removeEventListener("keydown", handler);
   }, [shot]);
 
-  const errorText = capture.error ? translateError(capture.error) : null;
-
   return (
     <Section
       id="screenshot"
@@ -122,13 +119,8 @@ export default function ScreenshotSection({ onGoToTopology }: PanelProps) {
     >
       {connected ? (
         <>
-          {errorText && (
-            <Alert tone="error" title="Capture failed">
-              {errorText.message}
-              {errorText.recovery && (
-                <span className="alert__recovery"> {errorText.recovery}</span>
-              )}
-            </Alert>
+          {capture.error && (
+            <ErrorAlert title="Capture failed" error={capture.error} />
           )}
 
           <div className="screenshot">

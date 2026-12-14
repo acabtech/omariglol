@@ -14,7 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::device::Device;
+use crate::device::{Device, Transport};
 use crate::instrument::{Instrument, InstrumentId};
 use crate::preset::Preset;
 use crate::rule::Rule;
@@ -142,6 +142,33 @@ impl Workspace {
     /// returns the existing id, so re-adding from discovery is safe.
     pub fn add_instrument(&mut self, device: Device) -> InstrumentId {
         let instrument = Instrument::from_device(device);
+        let id = instrument.id.clone();
+        if self.instrument(&id).is_none() {
+            self.instruments.push(instrument);
+            self.touch();
+        }
+        id
+    }
+
+    /// Add a device with an explicit transport configuration.
+    ///
+    /// [`Self::add_instrument`] infers the transport from the device's
+    /// advertised ports, which is wrong when the caller explicitly asks for
+    /// VXI-11 on a host that advertises no port yet (the portmapper finds it).
+    /// This keeps the instrument id consistent with the configuration actually
+    /// used, instead of inheriting the inferred one.
+    pub fn add_instrument_configured(
+        &mut self,
+        device: Device,
+        transport: Transport,
+        port: Option<u16>,
+        timeout_secs: u64,
+    ) -> InstrumentId {
+        let mut instrument = Instrument::from_device(device);
+        instrument.config.transport = transport;
+        instrument.config.port = port;
+        instrument.config.timeout_secs = timeout_secs;
+        instrument.id = InstrumentId::from_device(&instrument.device, transport);
         let id = instrument.id.clone();
         if self.instrument(&id).is_none() {
             self.instruments.push(instrument);
@@ -286,7 +313,36 @@ impl WorkspaceManager {
         self.workspaces.push(workspace);
         self.active = Some(id.clone());
         let _ = self.save(&id);
+        self.persist_active();
         id
+    }
+
+    /// The file remembering which workspace was active, if this manager
+    /// persists to disk.
+    fn active_path(&self) -> Option<PathBuf> {
+        self.dir.as_ref().map(|dir| dir.join(".active"))
+    }
+
+    /// Remember the active workspace across restarts.
+    ///
+    /// Best-effort: failing to write the marker must never fail the operation
+    /// that changed the selection, so the next start simply falls back to the
+    /// first workspace.
+    fn persist_active(&self) {
+        let Some(path) = self.active_path() else {
+            return;
+        };
+        match &self.active {
+            Some(id) => {
+                if let Some(dir) = &self.dir {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                let _ = std::fs::write(path, id.as_str());
+            }
+            None => {
+                let _ = std::fs::remove_file(path);
+            }
+        }
     }
 
     /// All workspaces, in creation order.
@@ -326,6 +382,7 @@ impl WorkspaceManager {
     pub fn open(&mut self, id: &WorkspaceId) -> bool {
         if self.get(id).is_some() {
             self.active = Some(id.clone());
+            self.persist_active();
             true
         } else {
             false
@@ -343,7 +400,13 @@ impl WorkspaceManager {
             return false;
         }
         if self.active.as_ref() == Some(id) {
-            self.active = None;
+            // Fall forward to another workspace instead of leaving the bench
+            // with no active unit at all.
+            self.active = self
+                .workspaces
+                .first()
+                .map(|workspace| workspace.id.clone());
+            self.persist_active();
         }
         if let Some(dir) = &self.dir {
             let _ = std::fs::remove_file(dir.join(format!("{}.json", id.as_str())));
@@ -401,16 +464,29 @@ impl WorkspaceManager {
             let Ok(text) = std::fs::read_to_string(&path) else {
                 continue;
             };
-            let Ok(workspace) = serde_json::from_str::<Workspace>(&text) else {
+            let Ok(mut workspace) = serde_json::from_str::<Workspace>(&text) else {
                 continue;
             };
+            // Connection state is runtime state: a saved "connected" (or a
+            // stale error) must not survive a restart, when no session exists.
+            for instrument in &mut workspace.instruments {
+                instrument.state = crate::instrument::InstrumentState::Disconnected;
+                instrument.last_error = None;
+            }
             if self.get(&workspace.id).is_none() {
                 self.workspaces.push(workspace);
                 loaded += 1;
             }
         }
         if self.active.is_none() {
-            self.active = self.workspaces.first().map(|w| w.id.clone());
+            // Restore the workspace the user last selected, so a restart never
+            // silently switches benches (the directory order is arbitrary).
+            let remembered = self
+                .active_path()
+                .and_then(|path| std::fs::read_to_string(path).ok())
+                .map(|text| WorkspaceId(text.trim().to_string()))
+                .filter(|id| self.get(id).is_some());
+            self.active = remembered.or_else(|| self.workspaces.first().map(|w| w.id.clone()));
         }
         Ok(loaded)
     }
@@ -562,6 +638,33 @@ mod tests {
         let workspace = reloaded.get(&id).unwrap();
         assert_eq!(workspace.name, "Persisted");
         assert_eq!(workspace.instruments.len(), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_add_instrument_configured_keeps_explicit_transport() {
+        let mut workspace = Workspace::new("Configured");
+        let id =
+            workspace.add_instrument_configured(device("192.168.1.50"), Transport::Vxi11, None, 7);
+        assert_eq!(id.as_str(), "vxi11:192.168.1.50");
+        let instrument = workspace.instrument(&id).unwrap();
+        assert_eq!(instrument.config.transport, Transport::Vxi11);
+        assert_eq!(instrument.config.timeout_secs, 7);
+    }
+
+    #[test]
+    fn test_active_workspace_persists() {
+        let dir = std::env::temp_dir().join(format!("omariglol-active-{}", now_millis()));
+        let mut manager = WorkspaceManager::with_dir(&dir);
+        let first = manager.create("First");
+        let second = manager.create("Second");
+        assert!(manager.open(&first));
+
+        let mut reloaded = WorkspaceManager::with_dir(&dir);
+        reloaded.load_all().unwrap();
+        assert_eq!(reloaded.active_id(), Some(&first));
+        assert_ne!(reloaded.active_id(), Some(&second));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

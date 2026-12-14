@@ -81,6 +81,8 @@ interface WorkspaceContextValue {
   scan: (args?: DiscoveryScanArgs) => Promise<DiscoveryReport | null>;
   /** Clear the discovery cache. */
   invalidateCache: () => Promise<void>;
+  /** Forget one cached discovery result. */
+  removeCached: (address: string) => Promise<void>;
   /** The shared timeline, oldest first. */
   timeline: TimelineEvent[];
   /** Reload the timeline. */
@@ -308,6 +310,18 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     }
   }, [refreshCache]);
 
+  const removeCached = useCallback(
+    async (address: string) => {
+      try {
+        await api.discoveryRemove(address);
+        await refreshCache();
+      } catch (err) {
+        setError(toCommandError(err));
+      }
+    },
+    [refreshCache],
+  );
+
   const clearError = useCallback(() => setError(null), []);
 
   const instruments = workspace?.instruments ?? [];
@@ -341,6 +355,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       scanning,
       scan,
       invalidateCache,
+      removeCached,
       timeline,
       refreshTimeline,
     }),
@@ -367,6 +382,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       scanning,
       scan,
       invalidateCache,
+      removeCached,
       timeline,
       refreshTimeline,
     ],

@@ -11,8 +11,7 @@ import { useCallback, useState } from "react";
 
 import { Checkbox, Field, NumberInput, Select, TextInput } from "@/components/Field";
 import { Section } from "@/components/Section";
-import { Alert, Badge, Button, EmptyState } from "@/components/ui";
-import { translateError } from "@/lib/errors";
+import { Badge, Button, ConfirmButton, EmptyState, ErrorAlert } from "@/components/ui";
 import { formatUsbSelector } from "@/lib/format";
 import type { Transport } from "@/lib/types";
 import { useWorkspace } from "@/state/workspace";
@@ -24,7 +23,9 @@ export default function DiscoverySection() {
     scanning,
     scan,
     invalidateCache,
+    removeCached,
     addInstrument,
+    instruments,
     error,
     clearError,
   } = useWorkspace();
@@ -86,8 +87,6 @@ export default function DiscoverySection() {
     setManualPort("");
   }, [addInstrument, manualAddress, manualPort, manualTransport, timeoutSecs]);
 
-  const errorText = error ? translateError(error) : null;
-
   return (
     <Section
       id="discovery"
@@ -99,10 +98,8 @@ export default function DiscoverySection() {
         </Button>
       }
     >
-      {errorText && (
-        <Alert tone="error" title="Discovery error" onDismiss={clearError}>
-          {errorText.message}
-        </Alert>
+      {error && (
+        <ErrorAlert title="Discovery error" error={error} onDismiss={clearError} />
       )}
 
       <div className="network-card">
@@ -214,9 +211,13 @@ export default function DiscoverySection() {
       <div className="subgroup">
         <div className="subgroup__head">
           <h3 className="subgroup__title">Cached instruments</h3>
-          <Button onClick={() => void invalidateCache()} disabled={cached.length === 0}>
+          <ConfirmButton
+            confirmLabel="Confirm clear"
+            onConfirm={() => void invalidateCache()}
+            disabled={cached.length === 0}
+          >
             Clear cache
-          </Button>
+          </ConfirmButton>
         </div>
         {cached.length === 0 ? (
           <EmptyState title="No cached instruments">
@@ -250,6 +251,9 @@ export default function DiscoverySection() {
                     transport === "vxi11"
                       ? entry.device.vxi11_port
                       : entry.device.raw_port;
+                  const inWorkspace = instruments.some(
+                    (instrument) => instrument.address === address,
+                  );
                   return (
                     <tr key={address}>
                       <td className="mono">{address}</td>
@@ -260,17 +264,29 @@ export default function DiscoverySection() {
                         <Badge>{entry.device.method}</Badge>
                       </td>
                       <td>
-                        <Button
-                          onClick={() =>
-                            addCached(
-                              address,
-                              transport,
-                              transport === "usb" ? undefined : port,
-                            )
-                          }
-                        >
-                          Add
-                        </Button>
+                        <span className="row-actions">
+                          {inWorkspace ? (
+                            <Badge tone="ok">in workspace</Badge>
+                          ) : (
+                            <Button
+                              onClick={() =>
+                                addCached(
+                                  address,
+                                  transport,
+                                  transport === "usb" ? undefined : port,
+                                )
+                              }
+                            >
+                              Add
+                            </Button>
+                          )}
+                          <Button
+                            variant="ghost"
+                            onClick={() => void removeCached(address)}
+                          >
+                            Remove
+                          </Button>
+                        </span>
                       </td>
                     </tr>
                   );

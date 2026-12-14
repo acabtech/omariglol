@@ -12,26 +12,22 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Chart, type ChartSample, type ChartType } from "@/components/Chart";
 import { Console, type ConsoleLine } from "@/components/Console";
 import { Section } from "@/components/Section";
-import { Alert, Button } from "@/components/ui";
+import { Alert, Button, ErrorAlert } from "@/components/ui";
 import * as api from "@/lib/api";
 import { toCommandError } from "@/lib/api";
-import { translateError } from "@/lib/errors";
 import { fileTimestamp } from "@/lib/format";
 import type { CommandError, PanelProps, ScriptEvent } from "@/lib/types";
 import { useWorkspace } from "@/state/workspace";
 
 const DEFAULT_SOURCE = `from omariglol import Workspace
 
-# Open a saved workspace and address its instruments by name.
-ws = Workspace.open("my-workspace")
-scope = ws.instruments["Rigol DS1054Z"]
+# This always runs. Switch to Workspace.open("<name>") to use a saved bench.
+ws = Workspace.create("scratch")
+print(ws)
 
-print(scope.query("*IDN?"))
-
-with ws.run("demo") as run:
-    scope.write(":RUN")
-    run.wait(scope, "*OPC?")
-    run.record(frequency=float(scope.query(":MEAS:FREQ?")))
+# Once instruments are in the workspace, address them by name:
+# scope = ws.instruments["Rigol DS1054Z"]
+# print(scope.query("*IDN?"))
 `;
 
 const CHART_TYPES: ChartType[] = ["line", "scatter", "gauge"];
@@ -163,8 +159,6 @@ export default function ScriptSection({ onGoToTopology }: PanelProps) {
     URL.revokeObjectURL(url);
   }, [source]);
 
-  const errorText = error ? translateError(error) : null;
-
   return (
     <Section
       id="script"
@@ -205,11 +199,7 @@ export default function ScriptSection({ onGoToTopology }: PanelProps) {
         </Alert>
       )}
 
-      {errorText && (
-        <Alert tone="error" title="Script failed">
-          {errorText.message}
-        </Alert>
-      )}
+      {error && <ErrorAlert title="Script failed" error={error} />}
 
       <div className="script">
         <div className="script__editor">

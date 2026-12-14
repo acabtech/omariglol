@@ -36,7 +36,7 @@ use omariglol_core::discovery_engine::DEFAULT_TTL_SECS;
 use omariglol_core::discovery_engine::{
     CachedInstrument, DiscoveryEngine, DiscoveryEvent, DiscoveryOptions, DiscoveryReport,
 };
-use omariglol_core::driver::InstrumentDriver;
+use omariglol_core::driver::{InstrumentDriver, instrument_type_for_usb};
 use omariglol_core::error::Error;
 use omariglol_core::instrument::{Instrument, InstrumentId, InstrumentState};
 use omariglol_core::netconfig::{self, NetworkConfig};
@@ -212,6 +212,8 @@ pub struct WorkspaceState {
     engine: Arc<Mutex<Option<ScriptEngine>>>,
     /// The cancellation handle of the running script, if any.
     script_cancel: Arc<Mutex<Option<Arc<AtomicBool>>>>,
+    /// The cancellation flag of the running benchmark, if any.
+    benchmark_cancel: Arc<Mutex<Option<Arc<AtomicBool>>>>,
     /// The discovery engine and its shared TTL cache.
     discovery: DiscoveryEngine,
 }
@@ -224,6 +226,7 @@ impl WorkspaceState {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             engine: Arc::new(Mutex::new(None)),
             script_cancel: Arc::new(Mutex::new(None)),
+            benchmark_cancel: Arc::new(Mutex::new(None)),
             discovery: DiscoveryEngine::new(DEFAULT_TTL_SECS),
         }
     }
@@ -237,6 +240,7 @@ impl WorkspaceState {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             engine: Arc::new(Mutex::new(None)),
             script_cancel: Arc::new(Mutex::new(None)),
+            benchmark_cancel: Arc::new(Mutex::new(None)),
             discovery: DiscoveryEngine::new(DEFAULT_TTL_SECS),
         }
     }
@@ -309,12 +313,22 @@ pub struct InstrumentView {
 impl From<&Instrument> for InstrumentView {
     fn from(instrument: &Instrument) -> Self {
         let driver = instrument.idn.as_deref().map(InstrumentDriver::from_idn);
-        let (instrument_type, glyph) = match &driver {
-            Some(driver) => (
+        // A device with no `*IDN?` may still be a first-class USB instrument
+        // (e.g. the NI USB-6009 DAQ, which speaks no SCPI at all). Fall back to
+        // descriptor-based recognition. The `(Some(driver), _)` arm below takes
+        // precedence, so this is only consulted when there is no IDN.
+        let usb_type = instrument
+            .device
+            .usb
+            .as_ref()
+            .and_then(|selector| instrument_type_for_usb(selector.vendor, selector.product));
+        let (instrument_type, glyph) = match (&driver, &usb_type) {
+            (Some(driver), _) => (
                 driver.instrument_type.label().to_string(),
                 driver.instrument_type.glyph().to_string(),
             ),
-            None => ("instrument".to_string(), "inst".to_string()),
+            (None, Some(kind)) => (kind.label().to_string(), kind.glyph().to_string()),
+            (None, None) => ("instrument".to_string(), "inst".to_string()),
         };
         InstrumentView {
             id: instrument.id.to_string(),
@@ -604,6 +618,20 @@ pub async fn discovery_invalidate(state: State<'_, WorkspaceState>) -> CommandRe
     Ok(())
 }
 
+/// Forget one cached discovery result, by cache key.
+///
+/// The key is the value shown in the Discovery table: an IP address, or the
+/// `usb:...` selector. Returns whether an entry was removed.
+#[tauri::command]
+pub async fn discovery_remove(
+    state: State<'_, WorkspaceState>,
+    address: String,
+) -> CommandResult<bool> {
+    let state = state.inner().clone();
+    let cache = state.discovery.cache();
+    Ok(cache.lock().unwrap().remove(&address))
+}
+
 /// Detect the current network configuration.
 #[tauri::command]
 pub async fn network_config() -> CommandResult<NetworkConfig> {
@@ -734,6 +762,18 @@ pub struct AddInstrumentRequest {
     pub timeout_secs: u64,
 }
 
+/// Persist the active workspace after a structural change.
+///
+/// Mutations used to live only in memory until the user pressed Save in the
+/// Workspace panel; an add or remove that is not written back comes back after
+/// a restart. Connection state is deliberately not persisted by this helper.
+fn save_active_workspace(state: &WorkspaceState) -> CommandResult<()> {
+    let manager = state.manager.lock().unwrap();
+    manager
+        .save_active()
+        .map_err(|e| CommandError::new("io", format!("could not save the workspace: {e}")))
+}
+
 /// Add a discovered or manual instrument to the active workspace.
 #[tauri::command]
 pub async fn workspace_add_instrument(
@@ -749,18 +789,22 @@ pub async fn workspace_add_instrument(
     }
 
     state.ensure_workspace();
-    let mut manager = state.manager.lock().unwrap();
-    let workspace = manager.active_mut().ok_or_else(no_workspace)?;
-    let id = workspace.add_instrument(device);
-    if let Some(instrument) = workspace.instrument_mut(&id) {
-        instrument.config.transport = request.transport;
-        instrument.config.port = request.port;
-        instrument.config.timeout_secs = request.timeout_secs;
-    }
-    let instrument = workspace
-        .instrument(&id)
-        .ok_or_else(|| no_instrument(&id))?;
-    Ok(InstrumentView::from(instrument))
+    let view = {
+        let mut manager = state.manager.lock().unwrap();
+        let workspace = manager.active_mut().ok_or_else(no_workspace)?;
+        let id = workspace.add_instrument_configured(
+            device,
+            request.transport,
+            request.port,
+            request.timeout_secs,
+        );
+        let instrument = workspace
+            .instrument(&id)
+            .ok_or_else(|| no_instrument(&id))?;
+        InstrumentView::from(instrument)
+    };
+    save_active_workspace(&state)?;
+    Ok(view)
 }
 
 /// Remove an instrument from the active workspace.
@@ -775,11 +819,14 @@ pub async fn workspace_remove_instrument(
     if let Some(mut connection) = state.sessions.lock().unwrap().remove(&id) {
         connection.close();
     }
-    let mut manager = state.manager.lock().unwrap();
-    let workspace = manager.active_mut().ok_or_else(no_workspace)?;
-    if !workspace.remove_instrument(&id) {
-        return Err(no_instrument(&id));
+    {
+        let mut manager = state.manager.lock().unwrap();
+        let workspace = manager.active_mut().ok_or_else(no_workspace)?;
+        if !workspace.remove_instrument(&id) {
+            return Err(no_instrument(&id));
+        }
     }
+    save_active_workspace(&state)?;
     Ok(())
 }
 
@@ -1322,19 +1369,23 @@ pub async fn trigger_add(
     action: String,
 ) -> CommandResult<Trigger> {
     let state = state.inner().clone();
-    let mut manager = state.manager.lock().unwrap();
-    let workspace = manager.active_mut().ok_or_else(no_workspace)?;
-    let id = format!("trg-{}", now_millis());
-    let trigger = Trigger::new(
-        id,
-        InstrumentId(source),
-        InstrumentId(target),
-        condition,
-        action,
-    );
-    workspace
-        .add_trigger(trigger.clone())
-        .map_err(|e| CommandError::new("trigger", e.to_string()))?;
+    let trigger = {
+        let mut manager = state.manager.lock().unwrap();
+        let workspace = manager.active_mut().ok_or_else(no_workspace)?;
+        let id = format!("trg-{}", now_millis());
+        let trigger = Trigger::new(
+            id,
+            InstrumentId(source),
+            InstrumentId(target),
+            condition,
+            action,
+        );
+        workspace
+            .add_trigger(trigger.clone())
+            .map_err(|e| CommandError::new("trigger", e.to_string()))?;
+        trigger
+    };
+    save_active_workspace(&state)?;
     Ok(trigger)
 }
 
@@ -1618,12 +1669,16 @@ pub async fn run_benchmark(
         Some(id) => InstrumentId(id),
         None => first_connected(&state)?,
     };
-    tauri::async_runtime::spawn_blocking(move || {
+    let cancel = Arc::new(AtomicBool::new(false));
+    *state.benchmark_cancel.lock().unwrap() = Some(cancel.clone());
+    let state_for_clear = state.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
         let mut sessions = state.sessions.lock().unwrap();
         let connection = sessions.get_mut(&id).ok_or_else(no_session)?;
         let options = BenchmarkOptions {
             command: request.command,
             iterations: request.iterations,
+            cancel: Some(cancel),
             ..Default::default()
         };
         let report = benchmark::run(
@@ -1642,7 +1697,18 @@ pub async fn run_benchmark(
         Ok(report)
     })
     .await
-    .map_err(join_error)?
+    .map_err(join_error)?;
+    *state_for_clear.benchmark_cancel.lock().unwrap() = None;
+    result
+}
+
+/// Ask the running benchmark to stop between round trips.
+#[tauri::command]
+pub async fn cancel_benchmark(state: State<'_, WorkspaceState>) -> CommandResult<()> {
+    if let Some(flag) = state.benchmark_cancel.lock().unwrap().clone() {
+        flag.store(true, Ordering::Relaxed);
+    }
+    Ok(())
 }
 
 /// Arguments for [`run_script`].

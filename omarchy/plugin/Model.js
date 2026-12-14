@@ -24,6 +24,13 @@ function measureCommand(binary, workspace, command) {
   return args;
 }
 
+/** The argv for `riglol workspace remove <instrument>`. */
+function removeCommand(binary, workspace, instrumentId) {
+  var args = [binary || "riglol", "workspace", "remove", String(instrumentId)];
+  if (workspace) args.push("--workspace", String(workspace));
+  return args;
+}
+
 /** The argv for `riglol autoscale --json`. */
 function autoscaleCommand(binary, workspace) {
   var args = [binary || "riglol", "autoscale", "--json"];

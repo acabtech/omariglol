@@ -6,9 +6,11 @@
  * in `styles.css`.
  */
 
-import type { ButtonHTMLAttributes, ReactNode } from "react";
+import { useEffect, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
 
 import { cx } from "@/lib/cx";
+import { translateError } from "@/lib/errors";
+import type { CommandError } from "@/lib/types";
 
 /* -------------------------------------------------------------------------
  * Spinner
@@ -58,6 +60,56 @@ export function Button({
       {busy && <Spinner />}
       <span className="button__label">{children}</span>
     </button>
+  );
+}
+
+export interface ConfirmButtonProps extends Omit<ButtonProps, "onClick" | "children"> {
+  children: ReactNode;
+  /** Label shown on the second, confirming click. */
+  confirmLabel?: string;
+  /** Called only after the second click. */
+  onConfirm: () => void;
+}
+
+/**
+ * A destructive action that needs a deliberate second click.
+ *
+ * The first click arms it (and changes the label); the second performs it. It
+ * disarms itself after a few seconds, so a stray click cannot sit armed
+ * forever. This replaces a modal for small, reversible-by-rescan actions and
+ * keeps the confirmation inline with the thing it affects.
+ */
+export function ConfirmButton({
+  children,
+  confirmLabel = "Confirm",
+  onConfirm,
+  variant = "danger",
+  ...rest
+}: ConfirmButtonProps) {
+  const [armed, setArmed] = useState(false);
+
+  useEffect(() => {
+    if (!armed) return;
+    const timer = window.setTimeout(() => setArmed(false), 4000);
+    return () => window.clearTimeout(timer);
+  }, [armed]);
+
+  return (
+    <Button
+      {...rest}
+      variant={armed ? "danger" : variant}
+      aria-live="polite"
+      onClick={() => {
+        if (armed) {
+          setArmed(false);
+          onConfirm();
+        } else {
+          setArmed(true);
+        }
+      }}
+    >
+      {armed ? confirmLabel : children}
+    </Button>
   );
 }
 
@@ -133,6 +185,33 @@ export function Alert({ tone = "info", title, children, onDismiss }: AlertProps)
         </button>
       )}
     </div>
+  );
+}
+
+/**
+ * An error alert that always carries the translated recovery hint.
+ *
+ * The recovery sentence is part of the error contract (UX journey §7.1), not
+ * an optional extra, so every panel that shows an error uses this instead of
+ * printing the bare message.
+ */
+export function ErrorAlert({
+  error,
+  title,
+  onDismiss,
+}: {
+  error: CommandError;
+  title?: string;
+  onDismiss?: () => void;
+}) {
+  const translated = translateError(error);
+  return (
+    <Alert tone="error" title={title} onDismiss={onDismiss}>
+      {translated.message}
+      {translated.recovery && (
+        <span className="alert__recovery"> {translated.recovery}</span>
+      )}
+    </Alert>
   );
 }
 

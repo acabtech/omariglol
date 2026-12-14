@@ -60,7 +60,7 @@ Three frontends over one protocol core:
 
 Full detail in [`docs/architecture.md`](docs/architecture.md).
 
-## Feature set (0.1.8)
+## Feature set (0.2.0)
 
 The CLI mirrors `lxi-tools`, with Python in place of Lua:
 
@@ -74,7 +74,7 @@ The CLI mirrors `lxi-tools`, with Python in place of Lua:
 | `riglol usb list` | implemented | Enumerate USB instruments and their USBTMC interface status |
 | `riglol run` | implemented | Execute a Python measurement script |
 | `riglol driver` | implemented | Show the named command surface for an instrument, including the NanoVNA-H USBFix profile |
-| `riglol workspace` | implemented | List, create and inspect saved workspaces |
+| `riglol workspace` | implemented | Full lifecycle: list, create, show, use, add, remove, rename and delete saved workspaces (`--json` where useful) |
 | `riglol measure` | implemented | Measure every instrument in a workspace in parallel |
 | `riglol autoscale` | implemented | Autoscale every capable instrument in a workspace |
 
@@ -169,15 +169,33 @@ examples/scpi/19_nanovna.sh
 Screenshots are not available over USBTMC; use the CDC interface for those. See
 [`docs/nanovna.md`](docs/nanovna.md) for the full command reference.
 
+## Non-SCPI USB devices (NI USB-6009)
+
+Not every USB instrument speaks SCPI. The National Instruments **USB-6009**
+multifunction I/O card (`usb:0x3923:0x717B`) is a first-class device at the
+**detection and identity** level: it is recognised by its vendor/product id,
+labelled a *data acquisition device*, and listed by `riglol usb list` with
+driver kind `daq`. Because it exposes no SCPI/USBTMC endpoint, it intentionally
+has an empty command surface — there is no `*IDN?` to send it, and no DAQ I/O
+is issued. Recognition is descriptor-based via the `USB_DEVICE_PROFILES` table
+(the non-SCPI analogue of the IDN-keyed `DRIVER_PROFILES`).
+
+```bash
+riglol usb list                  # shows the USB-6009 as 'daq'
+examples/scpi/21_ni6009.sh
+```
+
+See [`docs/ni-usb6009.md`](docs/ni-usb6009.md).
+
 ## Release notes
 
-See [`CHANGELOG.md`](CHANGELOG.md) for the latest changes, including the
-repo-root plugin manifest, transport-aware screenshots, parametrised SCPI
-queries in the console, and workspace USB reconnects.
+See [`CHANGELOG.md`](CHANGELOG.md) for the latest changes, including first-class
+NI USB-6009 detection, the descriptor-based `USB_DEVICE_PROFILES` registry, and
+the `daq` driver kind in `riglol usb list`.
 
 ## Roadmap
 
-- **0.1.x** — the feature set above; the current release is 0.1.8.
+- **0.1.x** — the feature set above; the current release is 0.2.0.
 - **0.2.0** — scripting depth: a saved snippet library and a headless daemon so
   scripts can share one instrument connection. Live charts, CSV logging and
   multi-instrument workspace scripts have already landed. **DAQ support: NI

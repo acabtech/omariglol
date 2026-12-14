@@ -11,16 +11,15 @@ import { Chart } from "@/components/Chart";
 import { Field, NumberInput, TextInput } from "@/components/Field";
 import { Section } from "@/components/Section";
 import {
-  Alert,
   Badge,
   Button,
   ConnectPrompt,
   Disclosure,
+  ErrorAlert,
   ProgressBar,
 } from "@/components/ui";
 import * as api from "@/lib/api";
 import { toCommandError } from "@/lib/api";
-import { translateError } from "@/lib/errors";
 import { formatBytes, formatMs, formatRate } from "@/lib/format";
 import type {
   BenchmarkReport,
@@ -117,8 +116,11 @@ export default function BenchmarkSection({ onGoToTopology }: PanelProps) {
   }, [command, iterations, selected, refreshTimeline]);
 
   const cancel = useCallback(() => {
+    // Stop drawing late samples, then ask the backend to stop too. The report
+    // that comes back is the partial run, so the numbers stay honest.
     cancelledRef.current = true;
     setCancelled(true);
+    void api.cancelBenchmark();
   }, []);
 
   // Esc cancels a running benchmark (§3.8).
@@ -140,7 +142,6 @@ export default function BenchmarkSection({ onGoToTopology }: PanelProps) {
   );
 
   const lastSample = samples.at(-1);
-  const errorText = error ? translateError(error) : null;
 
   return (
     <Section
@@ -200,11 +201,7 @@ export default function BenchmarkSection({ onGoToTopology }: PanelProps) {
             </p>
           </Disclosure>
 
-          {errorText && (
-            <Alert tone="error" title="Benchmark failed">
-              {errorText.message}
-            </Alert>
-          )}
+          {error && <ErrorAlert title="Benchmark failed" error={error} />}
 
           <div className="benchmark__progress">
             <p className="progress-line" aria-live="polite">

@@ -4,7 +4,76 @@ All notable changes to this project are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 semantic versioning.
 
-## [Unreleased]
+## [0.2.0] — 2026-12-13
+
+Complete instrument lifecycle and a shell that follows its own design.
+
+### Added
+
+- **Full workspace lifecycle in the CLI.** `riglol workspace` now has `use`,
+  `add`, `remove`, `rename` and `delete` alongside `list`, `create` and `show`;
+  `list`/`show` gained `--json`, and the active workspace is marked.
+- **`Workspace.remove_instrument()`** in the Python API, the counterpart to
+  `add_instrument()`, closing the session and cleaning presets, rules and
+  triggers that referenced it.
+- **Per-instrument removal from the Discovery cache** in the desktop app, next
+  to the existing clear-all.
+- **Instrument removal in the Omarchy panel**, so network detection is
+  reversible without leaving the shell.
+- **Command palette** (`Ctrl+K`) and **activity drawer** (`Ctrl+\``) in the
+  desktop shell, with the drawer trapping and restoring focus.
+- **Driver operation filter** in the Instrument panel.
+- **Confirmation step** for destructive actions (remove instrument, delete
+  workspace, clear discovery cache).
+
+### Changed
+
+- The desktop app persists structural workspace changes (add/remove instrument,
+  trigger edges) immediately instead of waiting for the Save button.
+- The active workspace is remembered across restarts.
+- A `usb:...` address selects the USB transport on its own; `--usb` is no
+  longer required as well.
+- The rail highlights the view currently in the viewport, lists the Instrument
+  panel, and remembers pin/auto-expand preferences.
+- The starter script in the Script panel is runnable as-is.
+- Cached discovery rows already in the workspace say so instead of offering a
+  duplicate Add.
+
+### Fixed
+
+- Instrument ids no longer disagree with an explicitly requested transport
+  (a VXI-11 instrument could be stored as `raw:...`).
+- Saved connection state is reset on load, so a restart cannot show an
+  instrument as connected with no session behind it.
+- Benchmark **Cancel** stops the run instead of only stopping the chart.
+- Every error alert carries its recovery hint, and the stale "Open one from
+  Search" copy is gone.
+- `riglol measure`/`autoscale` exit non-zero when nothing succeeded.
+- VXI-11 and USBTMC receive now enforce the same 32 MiB `MAX_RESPONSE` cap as
+  raw TCP, so a device that never signals end-of-message cannot exhaust memory
+  (#34, #35).
+- Waveform capture validates the point count in the instrument preamble and
+  caps the accumulated payload bytes, so a malformed `:WAV:PRE?` response cannot
+  drive an unbounded chunk loop (#40).
+
+## [0.1.9] — 2026-11-17
+
+First-class detection and identity for non-SCPI USB instruments, starting with
+the NI USB-6009.
+
+### Added
+
+- **NI USB-6009 is a first-class USB device.** The National Instruments
+  USB-6009 multifunction I/O card (`3923:717b`) is now recognised by its USB
+  vendor/product id, listed by `riglol usb list` with a `daq` driver kind, and
+  folded into discovery — even though it speaks no SCPI and exposes no USBTMC
+  interface. It is labelled as a *data acquisition device*
+  (`InstrumentType::DataAcquisition`) and deliberately carries an empty SCPI
+  command surface. A udev rule grants unprivileged enumeration. Detection and
+  identity only for now; no DAQ I/O.
+- **Descriptor-based USB device registry.** A new `USB_DEVICE_PROFILES` table
+  in `omariglol-core` classifies non-SCPI USB instruments by `vendor:product`
+  — the descriptor analogue of the IDN-keyed `DRIVER_PROFILES`.
 
 ### Added
 

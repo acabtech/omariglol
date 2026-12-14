@@ -10,10 +10,9 @@ import { useCallback, useState } from "react";
 
 import { Field, Select, TextInput } from "@/components/Field";
 import { Section } from "@/components/Section";
-import { Alert, Badge, Button, EmptyState } from "@/components/ui";
+import { Badge, Button, ConfirmButton, EmptyState, ErrorAlert } from "@/components/ui";
 import { statusFor, stateLabel } from "@/components/TopologyView";
 import { StatusDot } from "@/components/ui";
-import { translateError } from "@/lib/errors";
 import { useWorkspace } from "@/state/workspace";
 
 export default function WorkspaceSection() {
@@ -71,8 +70,6 @@ export default function WorkspaceSection() {
     [disconnectInstrument],
   );
 
-  const errorText = error ? translateError(error) : null;
-
   return (
     <Section
       id="workspace"
@@ -84,10 +81,8 @@ export default function WorkspaceSection() {
         </Button>
       }
     >
-      {errorText && (
-        <Alert tone="error" title="Workspace error" onDismiss={clearError}>
-          {errorText.message}
-        </Alert>
+      {error && (
+        <ErrorAlert title="Workspace error" error={error} onDismiss={clearError} />
       )}
 
       <div className="form-grid">
@@ -127,13 +122,13 @@ export default function WorkspaceSection() {
         >
           Create
         </Button>
-        <Button
-          variant="danger"
+        <ConfirmButton
+          confirmLabel="Confirm delete"
           disabled={!workspace}
-          onClick={() => workspace && void deleteWorkspace(workspace.id)}
+          onConfirm={() => workspace && void deleteWorkspace(workspace.id)}
         >
           Delete workspace
-        </Button>
+        </ConfirmButton>
         {workspace && (
           <span className="action-row__hint">
             {workspace.instruments.length} instruments ·{" "}
@@ -147,7 +142,21 @@ export default function WorkspaceSection() {
       <div className="subgroup">
         <h3 className="subgroup__title">Instruments</h3>
         {instruments.length === 0 ? (
-          <EmptyState title="No instruments yet">
+          <EmptyState
+            title="No instruments yet"
+            action={
+              <Button
+                variant="primary"
+                onClick={() =>
+                  document
+                    .getElementById("discovery")
+                    ?.scrollIntoView({ block: "start" })
+                }
+              >
+                Open Discovery
+              </Button>
+            }
+          >
             Add one from the Discovery panel, or connect directly there.
           </EmptyState>
         ) : (
@@ -219,15 +228,18 @@ export default function WorkspaceSection() {
                               Connect
                             </Button>
                           )}
-                          <Button
-                            variant="ghost"
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              void removeInstrument(instrument.id);
-                            }}
+                          <span
+                            onClick={(event) => event.stopPropagation()}
+                            onKeyDown={(event) => event.stopPropagation()}
                           >
-                            Remove
-                          </Button>
+                            <ConfirmButton
+                              variant="ghost"
+                              confirmLabel="Confirm"
+                              onConfirm={() => void removeInstrument(instrument.id)}
+                            >
+                              Remove
+                            </ConfirmButton>
+                          </span>
                         </span>
                       </td>
                     </tr>

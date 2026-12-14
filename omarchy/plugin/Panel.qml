@@ -57,12 +57,16 @@ Panel {
   property bool pickingScript: false
   property string scriptStatus: ""
 
+  property string removingId: ""
+  property string removeStatus: ""
+
   readonly property color contentForeground: bar ? bar.foreground : Commons.Color.foreground
   readonly property string contentFontFamily: bar ? bar.fontFamily : Style.font.family
 
   readonly property bool hasScript: root.scriptPath !== ""
   readonly property bool busy: root.measuring || root.runningScript
-  readonly property bool anyBusy: root.busy || root.autoscaling || root.detecting || root.pickingScript
+  readonly property bool removing: root.removingId !== ""
+  readonly property bool anyBusy: root.busy || root.autoscaling || root.detecting || root.pickingScript || root.removing
 
   // Honest, text-labelled status. The colour is only reinforcement; the word
   // is always shown alongside the dot (DESIGN.md §2: never colour-only).
@@ -162,6 +166,17 @@ Panel {
     measureProc.running = true
   }
 
+  // Forget one instrument from the active workspace. This is the inverse of
+  // Detect, which adds everything it finds with no way back from the panel.
+  function removeInstrument(instrumentId) {
+    if (root.anyBusy) return
+    var id = String(instrumentId || "")
+    if (!id) return
+    root.removeStatus = ""
+    root.removingId = id
+    removeProc.running = true
+  }
+
   // The trigger: a script wins when one is configured, otherwise measure all.
   function trigger() {
     if (root.anyBusy) return
@@ -243,6 +258,28 @@ Panel {
       if (code !== 0 && root.measuring) {
         root.measuring = false
         if (!root.lastError) root.lastError = root.binary + " exited " + code
+      }
+    }
+  }
+
+  Process {
+    id: removeProc
+    command: Model.removeCommand(root.binary, root.workspace, root.removingId)
+    stdout: StdioCollector {
+      waitForEnd: true
+    }
+    stderr: StdioCollector {
+      id: removeStderr
+      waitForEnd: true
+    }
+    onExited: function(code) {
+      root.removingId = ""
+      if (code === 0) {
+        root.removeStatus = "Removed."
+        root.measure()
+      } else {
+        root.removeStatus = Model.firstLine(removeStderr.text)
+          || (root.binary + " workspace remove exited " + code)
       }
     }
   }
@@ -585,6 +622,18 @@ Panel {
               wrapMode: Text.WordWrap
             }
 
+            Text {
+              visible: root.removeStatus !== ""
+              leftPadding: Style.space(16)
+              rightPadding: Style.space(16)
+              width: parent.width
+              text: root.removeStatus
+              color: Qt.darker(root.contentForeground, 1.5)
+              font.family: root.contentFontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
+            }
+
             Repeater {
               model: root.results
 
@@ -613,7 +662,7 @@ Panel {
                 Item {
                   id: rowStatus
                   anchors.right: parent.right
-                  anchors.rightMargin: Style.space(16)
+                  anchors.rightMargin: Style.space(40)
                   anchors.verticalCenter: parent.verticalCenter
                   width: statusValue.width + statusWordText.width + statusDot.width + Style.space(18)
                   height: Style.space(22)
@@ -656,6 +705,31 @@ Panel {
                     border.width: Style.spacing.hairline
                     border.color: root.statusFill(modelData)
                   }
+                }
+
+                // Remove this instrument from the workspace: the inverse of
+                // Detect. Small and right-aligned so it never competes with
+                // the reading.
+                Text {
+                  id: removeGlyph
+                  anchors.right: parent.right
+                  anchors.rightMargin: Style.space(16)
+                  anchors.verticalCenter: parent.verticalCenter
+                  text: "\u00D7"
+                  color: removeMouse.containsMouse && !root.anyBusy
+                    ? Commons.Color.urgent
+                    : Qt.darker(root.contentForeground, 1.7)
+                  font.family: root.contentFontFamily
+                  font.pixelSize: Style.font.body
+                }
+
+                MouseArea {
+                  id: removeMouse
+                  anchors.fill: removeGlyph
+                  hoverEnabled: true
+                  cursorShape: root.anyBusy ? Qt.ArrowCursor : Qt.PointingHandCursor
+                  enabled: !root.anyBusy
+                  onClicked: root.removeInstrument(modelData.instrument_id)
                 }
 
                 Column {

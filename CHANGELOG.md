@@ -8,6 +8,11 @@ semantic versioning.
 
 ### Added
 
+- **Bounded digital traces** in the waveform model: `DigitalTrace` packs one
+  channel's levels 64 to a `u64` word and refuses samples past its limit, and
+  `DigitalWaveform` fans interleaved sample bytes out to per-channel traces
+  with a shared timebase. `CapturedSamples::to_digital` bridges a raw capture
+  into it. Memory is explicit: at most `max_samples / 8` bytes per channel.
 - **Headless daemon.** `riglol daemon serve|scpi|list|close|stop` shares
   instrument sessions across clients over a Unix socket
   (`$XDG_RUNTIME_DIR/riglol.sock` by default). The core `Daemon`/`DaemonClient`

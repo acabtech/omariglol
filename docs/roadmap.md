@@ -39,6 +39,7 @@ plan is in [`plans/0.1.3-usb-scpi.md`](../plans/0.1.3-usb-scpi.md).
 
 - [x] `usb::sump` command set, metadata parsing and sample/RLE decoding
       (unit-tested against synthetic wire data)
+- [x] `capture`/`waveform` digital traces (bit-packed, bounded per channel)
 - [ ] `usb::sump` for the Saleae clone end to end
 - [x] `waveform` model and `riglol capture` (full-memory capture with DS1000Z
       RAW chunk stitching, NumPy `.npy` + JSON metadata output)

@@ -102,8 +102,8 @@ pub use snippets::{Snippet, SnippetLibrary};
 pub use timeline::{Timeline, TimelineEvent, TimelineEventKind};
 pub use trigger::{Trigger, TriggerError, TriggerState};
 pub use waveform::{
-    CaptureOptions, Waveform, WaveformFormat, WaveformMode, WaveformPreamble, WordByteOrder,
-    capture as capture_waveform,
+    CaptureOptions, DigitalTrace, DigitalWaveform, MAX_DIGITAL_SAMPLES, Waveform, WaveformFormat,
+    WaveformMode, WaveformPreamble, WordByteOrder, capture as capture_waveform,
 };
 pub use workspace::{Workspace, WorkspaceId, WorkspaceManager, WorkspaceMetadata};
 

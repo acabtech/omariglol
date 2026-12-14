@@ -14,6 +14,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
+use crate::waveform::DigitalWaveform;
 
 /// How many samples a capture keeps in memory unless the caller asks for less.
 pub const DEFAULT_MAX_SAMPLES: usize = 1 << 20;
@@ -79,6 +80,14 @@ impl CapturedSamples {
                 .collect(),
         )
     }
+
+    /// Fan this block out into bounded per-channel digital traces.
+    ///
+    /// The interleaved byte layout is exactly what a logic analyzer produces,
+    /// so this is the bridge from a raw capture to the waveform model.
+    pub fn to_digital(&self, sample_rate_hz: u32, max_samples: usize) -> DigitalWaveform {
+        DigitalWaveform::from_interleaved(&self.samples, sample_rate_hz, self.channels, max_samples)
+    }
 }
 
 /// A device that can stream samples.
@@ -133,6 +142,24 @@ mod tests {
         assert!(block.channel(2).is_none());
         assert!(block.channel(0).is_some());
         assert!(block.is_empty());
+    }
+
+    #[test]
+    fn test_to_digital_fans_out_channels() {
+        let block = CapturedSamples {
+            channels: 2,
+            samples: vec![0b01, 0b10, 0b11],
+        };
+        let digital = block.to_digital(1_000_000, 16);
+        assert_eq!(digital.len(), 3);
+        assert_eq!(
+            digital.channel(0).unwrap().to_levels(),
+            vec![true, false, true]
+        );
+        assert_eq!(
+            digital.channel(1).unwrap().to_levels(),
+            vec![false, true, true]
+        );
     }
 
     #[test]

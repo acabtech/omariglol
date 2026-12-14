@@ -487,6 +487,204 @@ fn decode_samples(
     Ok(samples)
 }
 
+/// The largest number of samples a single digital trace keeps by default.
+pub const MAX_DIGITAL_SAMPLES: usize = 1 << 20;
+
+/// One digital channel's levels, bit-packed and bounded.
+///
+/// A logic analyzer produces one bit per channel per time step. Storing each as
+/// a byte is 8× wasteful and unbounded, so levels are packed 64 to a `u64`
+/// word and the trace refuses samples past its `max_samples` limit. That makes
+/// memory use explicit and predictable: at most `max_samples / 8` bytes per
+/// channel, no matter how long the device streams.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DigitalTrace {
+    channel: u8,
+    max_samples: usize,
+    samples: usize,
+    /// Bit-packed levels: bit `i` of `words[n]` is sample `n * 64 + i`.
+    words: Vec<u64>,
+}
+
+impl DigitalTrace {
+    /// An empty trace for `channel`, keeping at most `max_samples` levels.
+    pub fn new(channel: u8, max_samples: usize) -> Self {
+        Self {
+            channel,
+            max_samples,
+            samples: 0,
+            words: Vec::new(),
+        }
+    }
+
+    /// Build a trace from levels, truncating at `max_samples`.
+    pub fn from_levels(channel: u8, levels: &[bool], max_samples: usize) -> Self {
+        let mut trace = Self::new(channel, max_samples);
+        for &level in levels.iter().take(max_samples) {
+            trace.push(level);
+        }
+        trace
+    }
+
+    /// The channel index this trace carries.
+    pub fn channel(&self) -> u8 {
+        self.channel
+    }
+
+    /// The sample limit.
+    pub fn max_samples(&self) -> usize {
+        self.max_samples
+    }
+
+    /// How many levels are stored.
+    pub fn len(&self) -> usize {
+        self.samples
+    }
+
+    /// True when no level is stored.
+    pub fn is_empty(&self) -> bool {
+        self.samples == 0
+    }
+
+    /// True when the sample limit is reached.
+    pub fn is_full(&self) -> bool {
+        self.samples >= self.max_samples
+    }
+
+    /// Append a level. Returns false (and stores nothing) when full.
+    pub fn push(&mut self, level: bool) -> bool {
+        if self.is_full() {
+            return false;
+        }
+        if self.samples % 64 == 0 {
+            self.words.push(0);
+        }
+        if level {
+            let word = self.samples / 64;
+            self.words[word] |= 1 << (self.samples % 64);
+        }
+        self.samples += 1;
+        true
+    }
+
+    /// The level at `index`, or `None` past the end.
+    pub fn get(&self, index: usize) -> Option<bool> {
+        if index >= self.samples {
+            return None;
+        }
+        Some((self.words[index / 64] >> (index % 64)) & 1 == 1)
+    }
+
+    /// Iterate the stored levels in time order.
+    pub fn iter(&self) -> impl Iterator<Item = bool> + '_ {
+        (0..self.samples).map(|index| self.get(index).expect("index is in range"))
+    }
+
+    /// Expand to one `bool` per sample.
+    pub fn to_levels(&self) -> Vec<bool> {
+        self.iter().collect()
+    }
+
+    /// Heap bytes used by the packed levels.
+    pub fn bytes_used(&self) -> usize {
+        self.words.len() * std::mem::size_of::<u64>()
+    }
+}
+
+/// A bounded set of digital traces sharing a timebase.
+///
+/// This is the digital counterpart of [`Waveform`] (which is analog): feed it
+/// interleaved sample bytes and it fans each bit out to its channel trace,
+/// stopping at `max_samples`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DigitalWaveform {
+    /// Sample rate in hertz.
+    pub sample_rate_hz: u32,
+    /// The per-channel sample limit.
+    pub max_samples: usize,
+    /// Time steps accepted so far.
+    pub samples: usize,
+    /// One trace per channel, in channel order.
+    pub traces: Vec<DigitalTrace>,
+}
+
+impl DigitalWaveform {
+    /// An empty waveform with `channels` traces, each bounded at `max_samples`.
+    pub fn new(sample_rate_hz: u32, channels: u8, max_samples: usize) -> Self {
+        Self {
+            sample_rate_hz,
+            max_samples,
+            samples: 0,
+            traces: (0..channels)
+                .map(|channel| DigitalTrace::new(channel, max_samples))
+                .collect(),
+        }
+    }
+
+    /// Build from interleaved sample bytes (bit `n` is channel `n`).
+    pub fn from_interleaved(
+        bytes: &[u8],
+        sample_rate_hz: u32,
+        channels: u8,
+        max_samples: usize,
+    ) -> Self {
+        let mut waveform = Self::new(sample_rate_hz, channels, max_samples);
+        for &byte in bytes {
+            if !waveform.push(byte) {
+                break;
+            }
+        }
+        waveform
+    }
+
+    /// Fan one interleaved sample byte out to every trace.
+    ///
+    /// Returns false (and stores nothing) once the sample limit is reached.
+    pub fn push(&mut self, sample: u8) -> bool {
+        if self.samples >= self.max_samples {
+            return false;
+        }
+        for trace in &mut self.traces {
+            trace.push(sample & (1 << trace.channel()) != 0);
+        }
+        self.samples += 1;
+        true
+    }
+
+    /// The trace for `channel`, if the waveform has one.
+    pub fn channel(&self, channel: u8) -> Option<&DigitalTrace> {
+        self.traces.iter().find(|trace| trace.channel() == channel)
+    }
+
+    /// Time steps stored.
+    pub fn len(&self) -> usize {
+        self.samples
+    }
+
+    /// True when no time step was stored.
+    pub fn is_empty(&self) -> bool {
+        self.samples == 0
+    }
+
+    /// True when the sample limit is reached.
+    pub fn is_full(&self) -> bool {
+        self.samples >= self.max_samples
+    }
+
+    /// Heap bytes used by all traces.
+    pub fn bytes_used(&self) -> usize {
+        self.traces.iter().map(DigitalTrace::bytes_used).sum()
+    }
+
+    /// The span covered, in seconds.
+    pub fn duration_secs(&self) -> f64 {
+        if self.sample_rate_hz == 0 {
+            return 0.0;
+        }
+        self.samples as f64 / f64::from(self.sample_rate_hz)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -845,5 +1043,83 @@ mod tests {
         assert!(meta_text.contains("\"points\": 1"));
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn test_digital_trace_packs_and_bounds() {
+        let mut trace = DigitalTrace::new(0, 70);
+        for i in 0..100 {
+            // Only the first 70 pushes are accepted.
+            assert_eq!(trace.push(i % 3 == 0), i < 70);
+        }
+        assert_eq!(trace.len(), 70);
+        assert!(trace.is_full());
+        assert_eq!(trace.get(0), Some(true));
+        assert_eq!(trace.get(1), Some(false));
+        assert_eq!(trace.get(70), None);
+        // 70 samples fit in two words (16 bytes), not 70.
+        assert_eq!(trace.bytes_used(), 2 * 8);
+        assert!(trace.bytes_used() < trace.len());
+    }
+
+    #[test]
+    fn test_digital_trace_crosses_word_boundary() {
+        let mut trace = DigitalTrace::new(2, 130);
+        for i in 0..130 {
+            trace.push(i == 63 || i == 64 || i == 129);
+        }
+        // Samples 63 and 64 live in different words.
+        assert_eq!(trace.get(63), Some(true));
+        assert_eq!(trace.get(64), Some(true));
+        assert_eq!(trace.get(65), Some(false));
+        assert_eq!(trace.get(129), Some(true));
+        assert_eq!(trace.to_levels().len(), 130);
+    }
+
+    #[test]
+    fn test_digital_trace_from_levels_truncates() {
+        let levels = [true, false, true, true];
+        let trace = DigitalTrace::from_levels(1, &levels, 2);
+        assert_eq!(trace.to_levels(), vec![true, false]);
+        assert_eq!(trace.channel(), 1);
+        assert_eq!(trace.max_samples(), 2);
+        // A zero limit accepts nothing.
+        let mut empty = DigitalTrace::new(0, 0);
+        assert!(!empty.push(true));
+        assert!(empty.is_empty());
+        assert!(empty.is_full());
+    }
+
+    #[test]
+    fn test_digital_waveform_fans_out_and_bounds() {
+        // Bit 0 is channel 0, bit 1 is channel 1.
+        let waveform =
+            DigitalWaveform::from_interleaved(&[0b01, 0b10, 0b11, 0b00], 1_000_000, 2, 3);
+        assert_eq!(waveform.len(), 3);
+        assert!(waveform.is_full());
+        assert_eq!(
+            waveform.channel(0).unwrap().to_levels(),
+            vec![true, false, true]
+        );
+        assert_eq!(
+            waveform.channel(1).unwrap().to_levels(),
+            vec![false, true, true]
+        );
+        assert!(waveform.channel(2).is_none());
+        assert!((waveform.duration_secs() - 3e-6).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_digital_waveform_zero_limit_and_serde() {
+        let mut waveform = DigitalWaveform::new(1000, 4, 0);
+        assert!(!waveform.push(0xFF));
+        assert!(waveform.is_empty());
+        assert!(waveform.is_full());
+        assert_eq!(waveform.duration_secs(), 0.0);
+
+        let waveform = DigitalWaveform::from_interleaved(&[0b1010, 0b0101], 500_000, 4, 16);
+        let json = serde_json::to_string(&waveform).unwrap();
+        let back: DigitalWaveform = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, waveform);
     }
 }

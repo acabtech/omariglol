@@ -25,6 +25,12 @@ use crate::{ScriptError, ScriptEvent};
 create_exception!(omariglol, ScriptCancelled, PyException);
 create_exception!(omariglol, ScriptTimeout, PyException);
 
+/// Maximum output retained per stream for the run summary. Events already
+/// stream incrementally as the script runs, so this only bounds the copy kept
+/// for the final result: a runaway `print()` loop cannot grow memory without
+/// limit. Generous for a run summary; a real script prints a few kilobytes.
+const MAX_SCRIPT_OUTPUT: usize = 256 * 1024;
+
 /// Translate a core error into a Python exception.
 fn to_pyerr(err: omariglol_core::Error) -> PyErr {
     PyRuntimeError::new_err(err.to_string())
@@ -333,6 +339,15 @@ impl EventWriter {
 impl EventWriter {
     fn write(&mut self, text: &str) -> usize {
         self.text.push_str(text);
+        if self.text.len() > MAX_SCRIPT_OUTPUT {
+            // Keep the buffer within the cap, cutting at a char boundary;
+            // index 0 is always one, so this terminates.
+            let mut cut = MAX_SCRIPT_OUTPUT;
+            while !self.text.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            self.text.truncate(cut);
+        }
         let event = match self.stream {
             Stream::Stdout => ScriptEvent::Stdout {
                 text: text.to_string(),
@@ -377,6 +392,18 @@ pub fn omariglol(m: &Bound<'_, PyModule>) -> PyResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_event_writer_caps_retained_text() {
+        // A runaway print loop must not grow the retained summary buffer
+        // without limit; events still stream regardless of the cap.
+        let mut writer = EventWriter::stdout();
+        let chunk = "x".repeat(64 * 1024);
+        for _ in 0..((MAX_SCRIPT_OUTPUT / chunk.len()) + 8) {
+            writer.write(&chunk);
+        }
+        assert_eq!(writer.text.len(), MAX_SCRIPT_OUTPUT);
+    }
 
     #[test]
     fn test_timeout_from_secs_rejects_unrepresentable_values() {

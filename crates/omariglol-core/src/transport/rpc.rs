@@ -11,6 +11,7 @@
 //! `DUMP` also has to run over **UDP broadcast** for discovery, which is the
 //! main reason a general-purpose RPC library is not a good fit here.
 
+use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, UdpSocket};
 use std::time::Duration;
@@ -44,6 +45,15 @@ pub const MAX_RECORD: usize = 16 * 1024 * 1024;
 /// is a few kilobytes at most, so this is generous while keeping the receive
 /// buffer off the stack.
 const MAX_UDP_DATAGRAM: usize = 64 * 1024;
+
+/// Most hosts a `PMAP_DUMP` broadcast will collect. A subnet has at most a few
+/// hundred instruments; anything beyond this is a flood of spoofed replies.
+pub const MAX_PMAP_REPLIES: usize = 256;
+
+/// Most mappings parsed from a single `PMAP_DUMP` reply. A real portmapper
+/// table is a handful of entries; mirroring the [`MAX_RECORD`] guard, anything
+/// beyond this is treated as hostile.
+const MAX_PMAP_ENTRIES: usize = 4096;
 
 // ---------------------------------------------------------------------------
 // XDR
@@ -377,6 +387,12 @@ fn parse_pmaplist(reader: &mut XdrReader<'_>) -> Result<Vec<PortMapping>> {
         if !present {
             break;
         }
+        if mappings.len() >= MAX_PMAP_ENTRIES {
+            return Err(Error::Rpc(format!(
+                "pmaplist exceeds MAX_PMAP_ENTRIES: {} entries",
+                MAX_PMAP_ENTRIES
+            )));
+        }
         let prog = reader.u32()?;
         let vers = reader.u32()?;
         let prot = reader.u32()?;
@@ -523,17 +539,25 @@ pub fn pmap_dump_udp_hosts(timeout: Duration) -> Result<Vec<(IpAddr, Vec<PortMap
     let broadcast_addr: SocketAddr = "255.255.255.255:111".parse().unwrap();
     socket.send_to(&pmap_dump_udp_payload(xid), broadcast_addr)?;
 
-    // Collect responses until the read timeout fires.
+    // Collect responses until the read timeout fires. The number of hosts is
+    // capped and each source IP is recorded once: a repeat (or spoofed) reply
+    // from an already-seen host adds nothing but memory and parse work.
     let mut hosts = Vec::new();
+    let mut seen: HashSet<IpAddr> = HashSet::new();
     let mut buf = vec![0u8; MAX_UDP_DATAGRAM];
     loop {
+        if hosts.len() >= MAX_PMAP_REPLIES {
+            break;
+        }
         match socket.recv_from(&mut buf) {
             Ok((n, src)) => {
                 // A reply from a host that did not echo our XID is ignored.
                 if let Ok(reply) = parse_reply(&buf[..n], Some(xid)) {
                     let mut reader = XdrReader::new(&reply);
                     if let Ok(found) = parse_pmaplist(&mut reader) {
-                        hosts.push((src.ip(), found));
+                        if seen.insert(src.ip()) {
+                            hosts.push((src.ip(), found));
+                        }
                     }
                 }
             }
@@ -743,6 +767,24 @@ mod tests {
         assert_eq!(mappings[0].vers, 2);
         assert_eq!(mappings[0].prot, IPPROTO_TCP);
         assert_eq!(mappings[0].port, 111);
+    }
+
+    #[test]
+    fn test_parse_pmaplist_entry_cap() {
+        // A reply claiming more than MAX_PMAP_ENTRIES mappings is rejected
+        // rather than accumulated without limit.
+        let mut xdr = Xdr::new();
+        for _ in 0..=MAX_PMAP_ENTRIES {
+            xdr.bool(true); // one entry follows
+            xdr.u32(100_000); // prog
+            xdr.u32(2); // vers
+            xdr.u32(IPPROTO_TCP); // prot
+            xdr.u32(111); // port
+        }
+        xdr.bool(false); // end of list
+        let body = xdr.into_bytes();
+        let mut reader = XdrReader::new(&body);
+        assert!(parse_pmaplist(&mut reader).is_err());
     }
 
     #[test]

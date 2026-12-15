@@ -156,7 +156,9 @@ impl Workspace {
     /// advertised ports, which is wrong when the caller explicitly asks for
     /// VXI-11 on a host that advertises no port yet (the portmapper finds it).
     /// This keeps the instrument id consistent with the configuration actually
-    /// used, instead of inheriting the inferred one.
+    /// used, instead of inheriting the inferred one. Re-adding an instrument
+    /// that already exists updates its connection configuration in place, so
+    /// corrected ports and timeouts take effect.
     pub fn add_instrument_configured(
         &mut self,
         device: Device,
@@ -170,7 +172,11 @@ impl Workspace {
         instrument.config.timeout_secs = timeout_secs;
         instrument.id = InstrumentId::from_device(&instrument.device, transport);
         let id = instrument.id.clone();
-        if self.instrument(&id).is_none() {
+        if let Some(existing) = self.instrument_mut(&id) {
+            existing.config.port = port;
+            existing.config.timeout_secs = timeout_secs.max(1);
+            self.touch();
+        } else {
             self.instruments.push(instrument);
             self.touch();
         }
@@ -671,6 +677,28 @@ mod tests {
         let instrument = workspace.instrument(&id).unwrap();
         assert_eq!(instrument.config.transport, Transport::Vxi11);
         assert_eq!(instrument.config.timeout_secs, 7);
+    }
+
+    #[test]
+    fn test_re_add_instrument_configured_updates_connection_config() {
+        let mut workspace = Workspace::new("Configured");
+        let id = workspace.add_instrument_configured(
+            device("192.168.1.50"),
+            Transport::Raw,
+            Some(1000),
+            3,
+        );
+        let re_added = workspace.add_instrument_configured(
+            device("192.168.1.50"),
+            Transport::Raw,
+            Some(1001),
+            5,
+        );
+        assert_eq!(re_added, id);
+        assert_eq!(workspace.instruments.len(), 1);
+        let instrument = workspace.instrument(&id).unwrap();
+        assert_eq!(instrument.config.port, Some(1001));
+        assert_eq!(instrument.config.timeout_secs, 5);
     }
 
     #[test]

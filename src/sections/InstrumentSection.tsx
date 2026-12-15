@@ -10,7 +10,7 @@
  * Queries show their last response inline; writes take an optional argument.
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { Field, TextInput } from "@/components/Field";
 import { Section } from "@/components/Section";
@@ -51,8 +51,14 @@ export default function InstrumentSection({ onGoToTopology }: PanelProps) {
 
   const connected = selected?.state === "connected";
 
+  // Tracks the instrument the panel currently belongs to; in-flight commands
+  // compare against it so a late response from a previous instrument is
+  // never written into the new instrument's results.
+  const currentInstrumentIdRef = useRef<string | null>(null);
+
   // Load the driver whenever the selected instrument changes.
   useEffect(() => {
+    currentInstrumentIdRef.current = selected?.id ?? null;
     setDriver(null);
     setResults({});
     setError(null);
@@ -77,21 +83,31 @@ export default function InstrumentSection({ onGoToTopology }: PanelProps) {
   const run = useCallback(
     async (command: DriverCommand) => {
       if (!selected) return;
+
+      const requestInstrumentId = selected.id;
+      const stale = () => currentInstrumentIdRef.current !== requestInstrumentId;
+
       setBusy(command.name);
       setError(null);
+
       try {
         const response = await api.instrumentRunCommand(
           selected.id,
           command.name,
           args[command.name],
         );
+        if (stale()) return;
         if (response != null) {
           setResults((prev) => ({ ...prev, [command.name]: response }));
         }
         await refreshTimeline();
       } catch (err) {
+        if (stale()) return;
         setError(describeError(err));
       } finally {
+        // Releasing the busy flag is always safe: it tracks the in-flight
+        // command, not the results shown, and the switch effect does not
+        // reset it for the stale case above.
         setBusy(null);
       }
     },

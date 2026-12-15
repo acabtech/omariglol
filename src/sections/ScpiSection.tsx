@@ -33,6 +33,10 @@ export default function ScpiSection({ onGoToTopology }: PanelProps) {
 
   const inputRef = useRef<HTMLInputElement>(null);
   const nextId = useRef(0);
+  // Tracks the instrument the console currently belongs to; in-flight
+  // requests compare against it so a late response from a previous
+  // instrument is never appended to the new console.
+  const currentInstrumentIdRef = useRef<string | null>(null);
 
   const pushLine = useCallback((text: string, tone?: ConsoleLine["tone"]) => {
     setLines((prev) => [...prev, { id: nextId.current++, text, tone }]);
@@ -52,12 +56,19 @@ export default function ScpiSection({ onGoToTopology }: PanelProps) {
 
   // A new instrument invalidates the console.
   useEffect(() => {
+    currentInstrumentIdRef.current = selected?.id ?? null;
     setLines([]);
+    // An in-flight request from the previous instrument skips its own
+    // reset when it resolves (see `send`), so clear the busy state here.
+    setSending(false);
   }, [selected?.id]);
 
   const send = useCallback(async () => {
     const command = input.trim();
     if (!command || sending || !selected) return;
+
+    const requestInstrumentId = selected.id;
+    const stale = () => currentInstrumentIdRef.current !== requestInstrumentId;
 
     pushLine(`> ${command}`, "echo");
     setInput("");
@@ -68,6 +79,7 @@ export default function ScpiSection({ onGoToTopology }: PanelProps) {
     try {
       if (isQuery(command)) {
         const response = await api.instrumentQuery(selected.id, command);
+        if (stale()) return;
         if (hex) {
           pushLine(toHexDump(response));
         } else if (hasNonPrintable(response)) {
@@ -81,8 +93,10 @@ export default function ScpiSection({ onGoToTopology }: PanelProps) {
       } else {
         await api.instrumentWrite(selected.id, command);
       }
+      if (stale()) return;
       await refreshTimeline();
     } catch (err) {
+      if (stale()) return;
       const translated = translateError(toCommandError(err));
       pushLine(
         `error: ${translated.message}${
@@ -91,8 +105,11 @@ export default function ScpiSection({ onGoToTopology }: PanelProps) {
         "error",
       );
     } finally {
-      setSending(false);
-      inputRef.current?.focus();
+      // A stale request leaves the reset to the instrument-switch effect.
+      if (!stale()) {
+        setSending(false);
+        inputRef.current?.focus();
+      }
     }
   }, [hex, input, pushLine, selected, sending, refreshTimeline]);
 

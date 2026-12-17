@@ -61,7 +61,7 @@ jobs:
           flock /ci/cache/locks/pacman.lock \
             pacman -Syu --noconfirm --needed --overwrite '*' git curl python
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # Build output belongs in the runner's persistent cache, not in the
       # throw-away checkout.
@@ -108,7 +108,7 @@ jobs:
           flock /ci/cache/locks/pacman.lock \
             pacman -Syu --noconfirm --needed --overwrite '*' nodejs npm
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install npm dependencies
         run: npm ci
@@ -148,7 +148,7 @@ jobs:
             pacman -Syu --noconfirm --needed --overwrite '*' \
               git curl python webkit2gtk-4.1 gtk3 libsoup3 librsvg patchelf
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Repair cached Rust toolchain if corrupted
         run: |

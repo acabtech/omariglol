@@ -76,6 +76,13 @@ export default function BenchmarkSection({ onGoToTopology }: PanelProps) {
 
   const runningRef = useRef(false);
   const cancelledRef = useRef(false);
+  // Tracks the instrument the panel currently belongs to; in-flight runs
+  // compare against it so a late report from a previous instrument is
+  // never shown as the new instrument's benchmark.
+  const currentInstrumentIdRef = useRef<string | null>(null);
+  // The instrument a running benchmark belongs to; samples streamed after
+  // the selection changed belong to the previous run and are dropped.
+  const runInstrumentIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -83,6 +90,8 @@ export default function BenchmarkSection({ onGoToTopology }: PanelProps) {
     void (async () => {
       const stop = await api.onBenchmarkSample((sample) => {
         if (!runningRef.current || cancelledRef.current) return;
+        if (runInstrumentIdRef.current !== currentInstrumentIdRef.current)
+          return;
         setSamples((prev) => [...prev, sample]);
       });
       if (disposed) stop();
@@ -94,24 +103,49 @@ export default function BenchmarkSection({ onGoToTopology }: PanelProps) {
     };
   }, []);
 
+  // A new instrument invalidates any in-flight run: its report belongs to
+  // the previous instrument, so the switch effect owns the reset.
+  useEffect(() => {
+    currentInstrumentIdRef.current = selected?.id ?? null;
+    setSamples([]);
+    setReport(null);
+    setCancelled(false);
+    setError(null);
+    // An in-flight run from the previous instrument skips its own reset
+    // when it resolves (see `run`), so clear the running state here.
+    runningRef.current = false;
+    setRunning(false);
+  }, [selected?.id]);
+
   const run = useCallback(async () => {
     if (!selected) return;
+
+    const requestInstrumentId = selected.id;
+    const stale = () => currentInstrumentIdRef.current !== requestInstrumentId;
+
     setSamples([]);
     setReport(null);
     setCancelled(false);
     setError(null);
     cancelledRef.current = false;
+    runInstrumentIdRef.current = requestInstrumentId;
     runningRef.current = true;
     setRunning(true);
     try {
       const result = await api.runBenchmark(command, iterations, selected.id);
+      if (stale()) return;
       setReport(result);
       await refreshTimeline();
     } catch (err) {
+      if (stale()) return;
       setError(toCommandError(err));
     } finally {
-      runningRef.current = false;
-      setRunning(false);
+      // A stale run leaves the reset to the instrument-switch effect;
+      // clearing `running` here would clobber a newer run's state.
+      if (!stale()) {
+        runningRef.current = false;
+        setRunning(false);
+      }
     }
   }, [command, iterations, selected, refreshTimeline]);
 

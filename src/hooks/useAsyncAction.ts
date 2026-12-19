@@ -29,7 +29,7 @@ export interface AsyncAction<Args extends unknown[], T> {
   result: T | null;
   /** Run the action. Resolves to the result, or `null` on failure. */
   run: (...args: Args) => Promise<T | null>;
-  /** Return to idle and clear the error. */
+  /** Return to idle, clear the error, and drop any in-flight run's result. */
   reset: () => void;
 }
 
@@ -40,6 +40,11 @@ export function useAsyncAction<Args extends unknown[], T>(
   const [error, setError] = useState<CommandError | null>(null);
   const [result, setResult] = useState<T | null>(null);
 
+  // Bumped by `reset` so an in-flight run that resolves afterwards knows its
+  // result is no longer wanted (e.g. the selected instrument changed) and is
+  // dropped instead of repopulating the reset state.
+  const generationRef = useRef(0);
+
   // Keep the latest action without making `run` change identity every render,
   // so callers can safely list `run` in their own dependency arrays.
   const actionRef = useRef(action);
@@ -48,14 +53,19 @@ export function useAsyncAction<Args extends unknown[], T>(
   });
 
   const run = useCallback(async (...args: Args): Promise<T | null> => {
+    const requestGeneration = generationRef.current;
     setStatus("busy");
     setError(null);
     try {
       const value = await actionRef.current(...args);
+      // A `reset` since this run started means the result is no longer
+      // wanted; drop it instead of overwriting the reset state.
+      if (generationRef.current !== requestGeneration) return null;
       setResult(value);
       setStatus("ok");
       return value;
     } catch (err) {
+      if (generationRef.current !== requestGeneration) return null;
       setError(toCommandError(err));
       setStatus("error");
       return null;
@@ -63,6 +73,9 @@ export function useAsyncAction<Args extends unknown[], T>(
   }, []);
 
   const reset = useCallback(() => {
+    // Invalidate any in-flight run first: it belongs to state this reset
+    // clears, so its late resolve must not repopulate the result.
+    generationRef.current += 1;
     setStatus("idle");
     setError(null);
   }, []);

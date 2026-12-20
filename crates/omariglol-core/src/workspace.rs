@@ -169,7 +169,9 @@ impl Workspace {
         let mut instrument = Instrument::from_device(device);
         instrument.config.transport = transport;
         instrument.config.port = port;
-        instrument.config.timeout_secs = timeout_secs;
+        // A zero timeout would make every later reconnect fail instantly, so
+        // new instruments get the same 1s floor as re-added ones below.
+        instrument.config.timeout_secs = timeout_secs.max(1);
         instrument.id = InstrumentId::from_device(&instrument.device, transport);
         let id = instrument.id.clone();
         if let Some(existing) = self.instrument_mut(&id) {
@@ -677,6 +679,15 @@ mod tests {
         let instrument = workspace.instrument(&id).unwrap();
         assert_eq!(instrument.config.transport, Transport::Vxi11);
         assert_eq!(instrument.config.timeout_secs, 7);
+    }
+
+    #[test]
+    fn test_add_instrument_configured_clamps_zero_timeout() {
+        let mut workspace = Workspace::new("Configured");
+        let id =
+            workspace.add_instrument_configured(device("192.168.1.50"), Transport::Vxi11, None, 0);
+        let instrument = workspace.instrument(&id).unwrap();
+        assert_eq!(instrument.config.timeout_secs, 1);
     }
 
     #[test]

@@ -32,6 +32,14 @@ const TRANSLATIONS: Record<string, TranslatedError> = {
     message: "The instrument reported an error.",
     recovery: "Check the command and the instrument's state.",
   },
+  usb: {
+    message: "The USB instrument reported an error.",
+    recovery: "Check the USB cable and that the device is attached, then try again.",
+  },
+  usbtmc: {
+    message: "The USB instrument reported a USB-TMC error.",
+    recovery: "Reconnect the USB cable and try again.",
+  },
   "not-found": {
     message: "No instrument answered at that address.",
     recovery: "Check the address and that the instrument is on this subnet.",

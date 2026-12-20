@@ -1002,13 +1002,10 @@ fn python_to_json(value: &Bound<'_, PyAny>) -> PyResult<serde_json::Value> {
 /// Convert a connection timeout into whole seconds for [`InstrumentConfig`].
 ///
 /// Sub-second positive timeouts are rounded up so a value like 0.5s does not
-/// become 0 (which would break later reconnects). Zero stays zero.
+/// become 0, and zero clamps to 1: a stored zero would build reconnect targets
+/// with a zero duration, making every connection fail instantly.
 fn persisted_timeout_secs(timeout: Duration) -> u64 {
-    if timeout.is_zero() {
-        0
-    } else {
-        timeout.as_secs_f64().ceil().max(1.0) as u64
-    }
+    timeout.as_secs_f64().ceil().max(1.0) as u64
 }
 
 /// Register the workspace classes with the `omariglol` module.
@@ -1065,7 +1062,8 @@ mod tests {
         assert_eq!(persisted_timeout_secs(Duration::from_nanos(1)), 1);
         assert_eq!(persisted_timeout_secs(Duration::from_millis(1500)), 2);
         assert_eq!(persisted_timeout_secs(Duration::from_secs(3)), 3);
-        assert_eq!(persisted_timeout_secs(Duration::ZERO), 0);
+        // Zero clamps to the 1s floor so stored configs stay connectable.
+        assert_eq!(persisted_timeout_secs(Duration::ZERO), 1);
     }
 
     #[test]

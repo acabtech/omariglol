@@ -552,7 +552,7 @@ mod tests {
         rule.action = ":INIT".to_string();
         workspace.add_rule(rule);
 
-        let trigger = Trigger::new("t1", a.clone(), b.clone(), "*OPC?", ":INIT");
+        let trigger = Trigger::new("t1", None, a.clone(), b.clone(), "*OPC?", ":INIT");
         workspace.add_trigger(trigger).unwrap();
 
         workspace.remove_instrument(&a);
@@ -585,12 +585,12 @@ mod tests {
         let b = workspace.add_instrument(device("192.168.1.51"));
 
         workspace
-            .add_trigger(Trigger::new("t1", a.clone(), b.clone(), "*OPC?", ":INIT"))
+            .add_trigger(Trigger::new("t1", None, a.clone(), b.clone(), "*OPC?", ":INIT"))
             .unwrap();
         // Replacing t1 with the reverse edge leaves a single acyclic edge, so
         // the old a -> b edge must not count against it.
         workspace
-            .add_trigger(Trigger::new("t1", b.clone(), a.clone(), "*OPC?", ":INIT"))
+            .add_trigger(Trigger::new("t1", None, b.clone(), a.clone(), "*OPC?", ":INIT"))
             .unwrap();
         assert_eq!(workspace.triggers.len(), 1);
         let trigger = &workspace.triggers[0];
@@ -606,11 +606,11 @@ mod tests {
         let b = workspace.add_instrument(device("192.168.1.51"));
 
         workspace
-            .add_trigger(Trigger::new("t1", a.clone(), b.clone(), "*OPC?", ":INIT"))
+            .add_trigger(Trigger::new("t1", None, a.clone(), b.clone(), "*OPC?", ":INIT"))
             .unwrap();
         // The reverse edge would create a cycle.
         let result =
-            workspace.add_trigger(Trigger::new("t2", b.clone(), a.clone(), "*OPC?", ":INIT"));
+            workspace.add_trigger(Trigger::new("t2", None, b.clone(), a.clone(), "*OPC?", ":INIT"));
         assert_eq!(result, Err(TriggerError::Cycle));
         assert_eq!(workspace.triggers.len(), 1);
     }

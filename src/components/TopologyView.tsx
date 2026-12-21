@@ -120,7 +120,9 @@ export function TopologyView({
                           <li key={trigger.id} className="topology__edge">
                             <span aria-hidden="true">↳</span>
                             <span className="topology__edge-label">
-                              triggers {target?.label ?? trigger.target}
+                              {trigger.name
+                                ? `${trigger.name}: triggers ${target?.label ?? trigger.target}`
+                                : `triggers ${target?.label ?? trigger.target}`}
                             </span>
                             <Badge
                               tone={

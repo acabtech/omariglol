@@ -1376,6 +1376,7 @@ pub async fn trigger_add(
         let id = format!("trg-{}", now_millis());
         let trigger = Trigger::new(
             id,
+            None,
             InstrumentId(source),
             InstrumentId(target),
             condition,

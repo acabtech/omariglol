@@ -106,6 +106,7 @@ export type TriggerState = "disarmed" | "armed" | "fired";
 /** A directed dependency edge between two instruments. */
 export interface Trigger {
   id: string;
+  name?: string;
   source: string;
   target: string;
   condition: string;

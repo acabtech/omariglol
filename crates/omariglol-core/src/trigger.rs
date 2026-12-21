@@ -30,6 +30,9 @@ pub enum TriggerState {
 pub struct Trigger {
     /// Stable id within the workspace.
     pub id: String,
+    /// Human-readable name, when one was given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// The instrument whose state is watched.
     pub source: InstrumentId,
     /// The instrument the action is sent to.
@@ -49,6 +52,7 @@ impl Trigger {
     /// A new, disarmed trigger.
     pub fn new(
         id: impl Into<String>,
+        name: Option<String>,
         source: InstrumentId,
         target: InstrumentId,
         condition: impl Into<String>,
@@ -56,6 +60,7 @@ impl Trigger {
     ) -> Self {
         Trigger {
             id: id.into(),
+            name,
             source,
             target,
             condition: condition.into(),
@@ -141,7 +146,7 @@ mod tests {
     }
 
     fn edge(id_: &str, from: &str, to: &str) -> Trigger {
-        Trigger::new(id_, id(from), id(to), "*OPC?", ":INIT")
+        Trigger::new(id_, None, id(from), id(to), "*OPC?", ":INIT")
     }
 
     #[test]

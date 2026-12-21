@@ -709,6 +709,7 @@ impl Workspace {
         let target_id = resolve_instrument_lenient(&self.data, &target)?;
         let trigger = Trigger::new(
             format!("trg-{}", now_millis()),
+            Some(name.to_string()),
             source_id,
             target_id,
             condition,
@@ -720,7 +721,6 @@ impl Workspace {
             .inner
             .add_trigger(trigger)
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let _ = name;
         Ok(())
     }
 

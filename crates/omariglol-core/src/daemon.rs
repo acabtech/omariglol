@@ -323,14 +323,22 @@ impl Broker {
                 port,
                 timeout,
             } => {
+                // Do not hold the map lock across a blocking connect: a slow
+                // instrument must not stall every other address. Build the
+                // session first, then take the lock just long enough to insert.
+                if lock(&self.sessions).contains_key(&address) {
+                    return Ok(Response::message(format!("opened {address}")));
+                }
+                let session = self.opener.open(
+                    &address,
+                    transport.as_deref(),
+                    port,
+                    Duration::from_secs_f64(timeout.max(0.0)),
+                )?;
                 let mut sessions = lock(&self.sessions);
+                // Another thread may have opened the same address while this
+                // one was connecting; keep its session and drop ours.
                 if !sessions.contains_key(&address) {
-                    let session = self.opener.open(
-                        &address,
-                        transport.as_deref(),
-                        port,
-                        Duration::from_secs_f64(timeout.max(0.0)),
-                    )?;
                     sessions.insert(address.clone(), Arc::new(Mutex::new(session)));
                 }
                 Ok(Response::message(format!("opened {address}")))

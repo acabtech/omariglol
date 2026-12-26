@@ -191,14 +191,14 @@ fn no_session() -> CommandError {
 /// when no remaining workspace references the instrument. The manager lock must
 /// be released before calling this, since it takes the session lock.
 fn close_orphaned_sessions(
-    sessions: &mut HashMap<InstrumentId, Connection>,
+    sessions: &mut HashMap<InstrumentId, SharedConnection>,
     deleted_ids: &[InstrumentId],
     remaining_ids: &[InstrumentId],
 ) {
     sessions.retain(|instrument_id, connection| {
         let keep = !deleted_ids.contains(instrument_id) || remaining_ids.contains(instrument_id);
         if !keep {
-            connection.close();
+            connection.lock().unwrap().close();
         }
         keep
     });
@@ -237,6 +237,13 @@ enum UndoEntry {
     Discovery { entries: Vec<CachedInstrument> },
 }
 
+/// A live connection shared between commands.
+///
+/// Each connection has its own mutex, so a slow round trip on one instrument
+/// never blocks commands against another. Only a quick lookup of the handle
+/// touches the session map's own lock.
+type SharedConnection = Arc<Mutex<Connection>>;
+
 /// Shared application state.
 ///
 /// Cloning is cheap: every field is an `Arc`, so a clone can be moved into a
@@ -246,7 +253,7 @@ pub struct WorkspaceState {
     /// The set of workspaces and the active one.
     manager: Arc<Mutex<WorkspaceManager>>,
     /// Live connections, keyed by instrument id.
-    sessions: Arc<Mutex<HashMap<InstrumentId, Connection>>>,
+    sessions: Arc<Mutex<HashMap<InstrumentId, SharedConnection>>>,
     /// The embedded Python engine, created on first use.
     engine: Arc<Mutex<Option<ScriptEngine>>>,
     /// The cancellation handle of the running script, if any.
@@ -303,6 +310,14 @@ impl WorkspaceState {
         manager
             .create("Default Workspace")
             .expect("no workspaces existed, so the default cannot collide")
+    }
+
+    /// The shared handle for a connected instrument, if any.
+    ///
+    /// Clones the handle out and releases the session map lock, so the caller
+    /// can lock only this connection for the duration of its I/O.
+    fn session(&self, id: &InstrumentId) -> Option<SharedConnection> {
+        self.sessions.lock().unwrap().get(id).cloned()
     }
 
     /// Record a timeline event on the active workspace.
@@ -955,8 +970,8 @@ pub async fn workspace_remove_instrument(
     let state = state.inner().clone();
     let id = InstrumentId(instrument_id);
     // Close any live connection first.
-    if let Some(mut connection) = state.sessions.lock().unwrap().remove(&id) {
-        connection.close();
+    if let Some(connection) = state.sessions.lock().unwrap().remove(&id) {
+        connection.lock().unwrap().close();
     }
     {
         let mut manager = state.manager.lock().unwrap();
@@ -1044,8 +1059,8 @@ pub async fn workspace_update_instrument(
         {
             let mut sessions = state.sessions.lock().unwrap();
             for key in [&id, &new_id] {
-                if let Some(mut connection) = sessions.remove(key) {
-                    connection.close();
+                if let Some(connection) = sessions.remove(key) {
+                    connection.lock().unwrap().close();
                 }
             }
         }
@@ -1172,7 +1187,7 @@ pub async fn instrument_connect(
                 .sessions
                 .lock()
                 .unwrap()
-                .insert(id.clone(), connection);
+                .insert(id.clone(), Arc::new(Mutex::new(connection)));
             let now = now_millis();
             let mut manager = state.manager.lock().unwrap();
             if let Some(workspace) = manager.active_mut() {
@@ -1249,8 +1264,8 @@ pub async fn instrument_disconnect(
 ) -> CommandResult<()> {
     let state = state.inner().clone();
     let id = InstrumentId(instrument_id);
-    if let Some(mut connection) = state.sessions.lock().unwrap().remove(&id) {
-        connection.close();
+    if let Some(connection) = state.sessions.lock().unwrap().remove(&id) {
+        connection.lock().unwrap().close();
     }
     let now = now_millis();
     let workspace_id = {
@@ -1294,8 +1309,8 @@ pub async fn instrument_query(
     let id_for_task = id.clone();
     let command_for_task = command.clone();
     let response = tauri::async_runtime::spawn_blocking(move || {
-        let mut sessions = state_for_task.sessions.lock().unwrap();
-        let connection = sessions.get_mut(&id_for_task).ok_or_else(no_session)?;
+        let connection = state_for_task.session(&id_for_task).ok_or_else(no_session)?;
+        let mut connection = connection.lock().unwrap();
         let response = connection.query(&command_for_task)?;
         connection.record_success();
         Ok::<_, CommandError>(response)
@@ -1324,8 +1339,8 @@ pub async fn instrument_write(
     let state_for_task = state.clone();
     let id_for_task = id.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let mut sessions = state_for_task.sessions.lock().unwrap();
-        let connection = sessions.get_mut(&id_for_task).ok_or_else(no_session)?;
+        let connection = state_for_task.session(&id_for_task).ok_or_else(no_session)?;
+        let mut connection = connection.lock().unwrap();
         connection.send(&command)?;
         connection.record_success();
         Ok::<_, CommandError>(())
@@ -1456,8 +1471,8 @@ pub async fn instrument_batch_write(
         let state_clone = state.clone();
         let command_clone = command.clone();
         let handle = tauri::async_runtime::spawn_blocking(move || {
-            let mut sessions = state_clone.sessions.lock().unwrap();
-            let connection = sessions.get_mut(&id).ok_or_else(no_session)?;
+            let connection = state_clone.session(&id).ok_or_else(no_session)?;
+            let mut connection = connection.lock().unwrap();
             connection.send(&command_clone)?;
             connection.record_success();
             Ok::<_, CommandError>(())
@@ -1497,8 +1512,8 @@ pub async fn instrument_batch_query(
         let state_clone = state.clone();
         let command_clone = command.clone();
         let handle = tauri::async_runtime::spawn_blocking(move || {
-            let mut sessions = state_clone.sessions.lock().unwrap();
-            let connection = sessions.get_mut(&id).ok_or_else(no_session)?;
+            let connection = state_clone.session(&id).ok_or_else(no_session)?;
+            let mut connection = connection.lock().unwrap();
             let response = connection.query(&command_clone)?;
             connection.record_success();
             Ok::<_, CommandError>(response)
@@ -1553,8 +1568,8 @@ pub async fn rule_evaluate(
     let query = rule.query.clone();
     let state_for_query = state.clone();
     let reading = tauri::async_runtime::spawn_blocking(move || {
-        let mut sessions = state_for_query.sessions.lock().unwrap();
-        let connection = sessions.get_mut(&source_id).ok_or_else(no_session)?;
+        let connection = state_for_query.session(&source_id).ok_or_else(no_session)?;
+        let mut connection = connection.lock().unwrap();
         let response = connection.query(&query)?;
         let value = response
             .trim()
@@ -1574,8 +1589,8 @@ pub async fn rule_evaluate(
         let command_clone = command.clone();
         let state_clone = state.clone();
         let _ = tauri::async_runtime::spawn_blocking(move || {
-            let mut sessions = state_clone.sessions.lock().unwrap();
-            if let Some(connection) = sessions.get_mut(&target_id) {
+            if let Some(connection) = state_clone.session(&target_id) {
+                let mut connection = connection.lock().unwrap();
                 let _ = connection.send(&command_clone);
             }
         })
@@ -1707,8 +1722,8 @@ pub async fn preset_apply(
         let command = step.command.clone();
         let state_clone = state.clone();
         let outcome = tauri::async_runtime::spawn_blocking(move || {
-            let mut sessions = state_clone.sessions.lock().unwrap();
-            let connection = sessions.get_mut(&id).ok_or_else(no_session)?;
+            let connection = state_clone.session(&id).ok_or_else(no_session)?;
+            let mut connection = connection.lock().unwrap();
             connection.send(&command)?;
             connection.record_success();
             Ok::<_, CommandError>(())
@@ -1832,8 +1847,8 @@ pub async fn disconnect(state: State<'_, WorkspaceState>) -> CommandResult<()> {
     };
     let mut sessions = state.sessions.lock().unwrap();
     for id in ids {
-        if let Some(mut connection) = sessions.remove(&id) {
-            connection.close();
+        if let Some(connection) = sessions.remove(&id) {
+            connection.lock().unwrap().close();
         }
     }
     Ok(())
@@ -1913,8 +1928,8 @@ pub async fn capture_screenshot(
 
     let command = request.command;
     tauri::async_runtime::spawn_blocking(move || {
-        let mut sessions = state.sessions.lock().unwrap();
-        let connection = sessions.get_mut(&id).ok_or_else(no_session)?;
+        let connection = state.session(&id).ok_or_else(no_session)?;
+        let mut connection = connection.lock().unwrap();
         let idn = connection.identify()?;
         let shot = screenshot::capture(
             connection.session_mut()?.transport_mut(),
@@ -1960,8 +1975,8 @@ pub async fn run_benchmark(
     *state.benchmark_cancel.lock().unwrap() = Some(cancel.clone());
     let state_for_clear = state.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
-        let mut sessions = state.sessions.lock().unwrap();
-        let connection = sessions.get_mut(&id).ok_or_else(no_session)?;
+        let connection = state.session(&id).ok_or_else(no_session)?;
+        let mut connection = connection.lock().unwrap();
         let options = BenchmarkOptions {
             command: request.command,
             iterations: request.iterations,
@@ -2557,7 +2572,10 @@ mod tests {
         let other = InstrumentId::new("raw:192.168.1.52");
         let mut sessions = HashMap::new();
         for id in [&gone, &shared, &other] {
-            sessions.insert(id.clone(), Connection::new(id.clone(), target.clone()));
+            sessions.insert(
+                id.clone(),
+                Arc::new(Mutex::new(Connection::new(id.clone(), target.clone()))),
+            );
         }
 
         close_orphaned_sessions(

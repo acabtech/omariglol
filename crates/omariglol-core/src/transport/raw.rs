@@ -27,6 +27,9 @@ pub struct RawTransport {
     timeout: Duration,
     /// Bytes already read past the terminator, kept for the next receive.
     pending: Vec<u8>,
+    /// A definite-length block was returned but its trailing terminator has
+    /// not been consumed yet (it may arrive in a later segment).
+    awaiting_block_terminator: bool,
     addr: SocketAddr,
 }
 
@@ -41,6 +44,7 @@ impl RawTransport {
             stream,
             timeout: target.timeout,
             pending: Vec::new(),
+            awaiting_block_terminator: false,
             addr,
         })
     }
@@ -76,12 +80,38 @@ impl RawTransport {
     /// terminate the response with `\n` (or `\r\n`). Leaving that terminator in
     /// `pending` would make the next `receive` return an empty line and push the
     /// real reply one call late.
-    fn consume_block_terminator(&mut self) {
-        if self.pending.first() == Some(&b'\r') {
-            self.pending.remove(0);
+    ///
+    /// This only handles a terminator that is already buffered; `receive` deals
+    /// with one that arrives in a later segment via
+    /// [`Self::awaiting_block_terminator`].
+    fn consume_buffered_block_terminator(&mut self) {
+        if !self.awaiting_block_terminator {
+            return;
         }
-        if self.pending.first() == Some(&TERMINATOR) {
-            self.pending.remove(0);
+        match self.pending.first() {
+            Some(&b'\r') => {
+                // A lone CR may be the first half of a CRLF split across
+                // segments: wait for the next receive rather than guessing.
+                if self.pending.len() >= 2 {
+                    if self.pending[1] == TERMINATOR {
+                        self.pending.drain(..2);
+                    } else {
+                        // A bare CR terminator.
+                        self.pending.remove(0);
+                    }
+                    self.awaiting_block_terminator = false;
+                }
+            }
+            Some(&TERMINATOR) => {
+                self.pending.remove(0);
+                self.awaiting_block_terminator = false;
+            }
+            Some(_) => {
+                // The stream has already moved on to the next reply, so there
+                // is no terminator to consume.
+                self.awaiting_block_terminator = false;
+            }
+            None => {}
         }
     }
 }
@@ -99,6 +129,28 @@ impl ScpiTransport for RawTransport {
 
     fn receive(&mut self) -> Result<Vec<u8>> {
         let mut buf = [0u8; 4096];
+        // A previous definite-length block may have ended before its terminator
+        // arrived. Strip that terminator now, reading one more segment if
+        // necessary, instead of returning it as an empty line.
+        while self.awaiting_block_terminator {
+            let need_more = self.pending.is_empty()
+                || (self.pending.first() == Some(&b'\r') && self.pending.len() == 1);
+            if need_more {
+                let n = self.stream.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                self.pending.extend_from_slice(&buf[..n]);
+                if self.pending.len() > MAX_RESPONSE {
+                    return Err(Error::Malformed(format!(
+                        "raw response exceeds MAX_RESPONSE ({} bytes)",
+                        MAX_RESPONSE
+                    )));
+                }
+                continue;
+            }
+            self.consume_buffered_block_terminator();
+        }
         loop {
             // A definite-length IEEE-488.2 block declares its own size, so read
             // exactly that many bytes rather than waiting for a newline that a
@@ -130,7 +182,8 @@ impl ScpiTransport for RawTransport {
                     )));
                 }
                 let block: Vec<u8> = self.pending.drain(..total).collect();
-                self.consume_block_terminator();
+                self.awaiting_block_terminator = true;
+                self.consume_buffered_block_terminator();
                 return Ok(block);
             }
 
@@ -342,6 +395,46 @@ mod tests {
     fn test_raw_block_crlf_terminator_consumed() {
         let (addr, handle) = spawn_server(|mut s| {
             let _ = s.write_all(b"#15hello\r\nnext\r\n");
+            let _ = s.flush();
+            thread::sleep(Duration::from_millis(200));
+        });
+        let mut transport = connect_to(addr);
+        assert_eq!(transport.receive().unwrap(), b"#15hello");
+        assert_eq!(transport.receive().unwrap(), b"next");
+        let _ = handle.join();
+    }
+
+    #[test]
+    fn test_raw_block_terminator_arriving_in_later_segment() {
+        // The block data and its trailing terminator arrive in separate
+        // segments. The next receive must strip the late terminator instead of
+        // returning an empty line ahead of the real reply.
+        let (addr, handle) = spawn_server(|mut s| {
+            let _ = s.write_all(b"#15hello");
+            let _ = s.flush();
+            thread::sleep(Duration::from_millis(50));
+            let _ = s.write_all(b"\r\n*IDN? reply\n");
+            let _ = s.flush();
+            thread::sleep(Duration::from_millis(200));
+        });
+        let mut transport = connect_to(addr);
+        assert_eq!(transport.receive().unwrap(), b"#15hello");
+        assert_eq!(transport.receive().unwrap(), b"*IDN? reply");
+        let _ = handle.join();
+    }
+
+    #[test]
+    fn test_raw_block_terminator_split_between_cr_and_lf() {
+        // A CRLF terminator whose two bytes land in different segments must
+        // still be consumed as one terminator.
+        let (addr, handle) = spawn_server(|mut s| {
+            let _ = s.write_all(b"#15hello");
+            let _ = s.flush();
+            thread::sleep(Duration::from_millis(50));
+            let _ = s.write_all(b"\r");
+            let _ = s.flush();
+            thread::sleep(Duration::from_millis(50));
+            let _ = s.write_all(b"\nnext\n");
             let _ = s.flush();
             thread::sleep(Duration::from_millis(200));
         });

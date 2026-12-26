@@ -475,7 +475,10 @@ pub fn capture(transport: &mut dyn ScpiTransport, options: &CaptureOptions) -> R
     let bytes_per_point = match options.format {
         WaveformFormat::Byte => 1u64,
         WaveformFormat::Word => 2,
-        WaveformFormat::Ascii => 1, // upper bound; ASCII samples never exceed this
+        // ASCII returns decimal text such as "-1.23e-3,", not one byte per
+        // sample. A fixed per-point budget must account for the separators and
+        // exponent, or every real capture trips the guard below.
+        WaveformFormat::Ascii => 32,
     };
     let max_bytes = total_points.saturating_mul(bytes_per_point);
 
@@ -1419,6 +1422,22 @@ mod tests {
         assert!(mock.sent.contains(&":WAV:STOP 4".to_string()));
         assert!(mock.sent.contains(&":WAV:STAR 5".to_string()));
         assert!(mock.sent.contains(&":WAV:STOP 5".to_string()));
+    }
+
+    #[test]
+    fn test_capture_ascii_uses_a_text_sized_byte_budget() {
+        let preamble = preamble_text(2, 3);
+        let options = CaptureOptions {
+            format: WaveformFormat::Ascii,
+            chunk_points: 3,
+            ..Default::default()
+        };
+        // Each ASCII sample is several bytes ("-1.23e-3,"). A one-byte-per-point
+        // budget would reject this valid capture on the first chunk.
+        let payload = b"-1.23e-3,4.56,0.0";
+        let mut mock = MockTransport::new(vec![preamble.into_bytes(), block(payload)]);
+        let waveform = capture(&mut mock, &options).unwrap();
+        assert_eq!(waveform.len(), 3);
     }
 
     #[test]

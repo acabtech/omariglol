@@ -133,7 +133,7 @@ fn parse_ihex(data: &str) -> std::result::Result<Vec<(u32, Vec<u8>)>, String> {
         if line.is_empty() || !line.starts_with(':') {
             continue;
         }
-        let bytes = (2..line.len())
+        let bytes = (1..line.len())
             .step_by(2)
             .map(|i| u8::from_str_radix(&line[i..i + 2], 16).map_err(|e| e.to_string()))
             .collect::<std::result::Result<Vec<u8>, _>>()?;
@@ -544,4 +544,34 @@ pub fn enumerate() -> Vec<UsbDeviceInfo> {
     }
 
     devices
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_ihex;
+
+    #[test]
+    fn parse_ihex_reads_fields_from_index_one() {
+        // count 0x10, address 0x0100, type 0x00, 16 data bytes, checksum.
+        // Reading from index 2 (the old bug) turns these into
+        // [0x00, 0x10, 0x00, 0x02], shifting every field.
+        let image = ":10010000214601360121470136007EFE09D2190140\n:00000001FF\n";
+        let chunks = parse_ihex(image).unwrap();
+        assert_eq!(chunks.len(), 1);
+        let (address, data) = &chunks[0];
+        assert_eq!(*address, 0x0100);
+        assert_eq!(data.len(), 16);
+        assert_eq!(data[0], 0x21);
+        assert_eq!(data[15], 0x01);
+    }
+
+    #[test]
+    fn parse_ihex_honours_extended_segment_records() {
+        // Type 0x04 sets the upper 16 bits: 0x0001 << 16 | 0x0010.
+        let image = ":020000040001F9\n:01001000AA45\n:00000001FF\n";
+        let chunks = parse_ihex(image).unwrap();
+        assert_eq!(chunks.len(), 1);
+        assert_eq!(chunks[0].0, 0x0001_0010);
+        assert_eq!(chunks[0].1, vec![0xAA]);
+    }
 }

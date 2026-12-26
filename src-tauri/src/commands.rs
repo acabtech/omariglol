@@ -294,7 +294,15 @@ impl WorkspaceState {
         if let Some(id) = manager.active_id() {
             return id.clone();
         }
-        manager.create("Default Workspace")
+        // Prefer activating a workspace that already exists over creating a
+        // second one with the default name, which `create` would now reject.
+        if let Some(id) = manager.list().first().map(|workspace| workspace.id.clone()) {
+            manager.open(&id);
+            return id;
+        }
+        manager
+            .create("Default Workspace")
+            .expect("no workspaces existed, so the default cannot collide")
     }
 
     /// Record a timeline event on the active workspace.
@@ -733,7 +741,9 @@ pub async fn workspace_create(
 ) -> CommandResult<WorkspaceView> {
     let state = state.inner().clone();
     let mut manager = state.manager.lock().unwrap();
-    let id = manager.create(name);
+    let id = manager
+        .create(name)
+        .map_err(|error| CommandError::new("invalid", error.to_string()))?;
     let _ = manager.save(&id);
     let workspace = manager.get(&id).ok_or_else(no_workspace)?;
     Ok(WorkspaceView::from_workspace(workspace))
@@ -919,12 +929,14 @@ pub async fn workspace_add_instrument(
     let view = {
         let mut manager = state.manager.lock().unwrap();
         let workspace = manager.active_mut().ok_or_else(no_workspace)?;
-        let id = workspace.add_instrument_configured(
-            device,
-            request.transport,
-            request.port,
-            request.timeout_secs,
-        );
+        let id = workspace
+            .add_instrument_configured(
+                device,
+                request.transport,
+                request.port,
+                request.timeout_secs,
+            )
+            .map_err(|error| CommandError::new("invalid", error.to_string()))?;
         let instrument = workspace
             .instrument(&id)
             .ok_or_else(|| no_instrument(&id))?;

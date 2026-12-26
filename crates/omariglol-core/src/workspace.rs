@@ -55,6 +55,33 @@ impl std::fmt::Display for WorkspaceId {
     }
 }
 
+/// Why a workspace could not be created.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkspaceError {
+    /// The name was empty once trimmed.
+    EmptyName,
+    /// Another workspace already uses the name.
+    DuplicateName(String),
+    /// The requested transport cannot reach this device.
+    TransportMismatch,
+}
+
+impl std::fmt::Display for WorkspaceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            WorkspaceError::EmptyName => f.write_str("workspace name cannot be empty"),
+            WorkspaceError::DuplicateName(name) => {
+                write!(f, "a workspace named '{name}' already exists")
+            }
+            WorkspaceError::TransportMismatch => f.write_str(
+                "the transport does not match the device: a USB instrument needs USBTMC and a network instrument needs a network transport",
+            ),
+        }
+    }
+}
+
+impl std::error::Error for WorkspaceError {}
+
 /// Attribution and versioning metadata for a workspace (concepts.md §3.4).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WorkspaceMetadata {
@@ -174,18 +201,27 @@ impl Workspace {
         transport: Transport,
         port: Option<u16>,
         timeout_secs: u64,
-    ) -> InstrumentId {
+    ) -> Result<InstrumentId, WorkspaceError> {
         let mut instrument = Instrument::from_device(device);
+        // A USB instrument is only reachable over USBTMC, and a network
+        // instrument has no USB selector: refuse the mismatch instead of
+        // storing a configuration that can never connect. This mirrors
+        // `update_instrument`.
+        if (transport == Transport::Usb) != instrument.device.usb.is_some() {
+            return Err(WorkspaceError::TransportMismatch);
+        }
         instrument.config.transport = transport;
         instrument.config.port = port;
-        instrument.config.timeout_secs = timeout_secs;
+        // A zero timeout cannot be set on a socket, so clamp it the same way
+        // the edit path does.
+        instrument.config.timeout_secs = timeout_secs.max(1);
         instrument.id = InstrumentId::from_device(&instrument.device, transport);
         let id = instrument.id.clone();
         if self.instrument(&id).is_none() {
             self.instruments.push(instrument);
             self.touch();
         }
-        id
+        Ok(id)
     }
 
     /// Remove an instrument and every artifact that references it.
@@ -405,15 +441,31 @@ impl WorkspaceManager {
         self.dir.as_deref()
     }
 
-    /// Create a workspace, make it active, and persist it.
-    pub fn create(&mut self, name: impl Into<String>) -> WorkspaceId {
+    /// Create a workspace, validate its name, make it active, and persist it.
+    ///
+    /// The name is trimmed; an empty or already-used name is rejected so every
+    /// caller — CLI, desktop and scripts — produces the same valid names that
+    /// the rename path would accept.
+    pub fn create(&mut self, name: impl Into<String>) -> Result<WorkspaceId, WorkspaceError> {
+        let name = name.into();
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(WorkspaceError::EmptyName);
+        }
+        if self
+            .workspaces
+            .iter()
+            .any(|workspace| workspace.name == name)
+        {
+            return Err(WorkspaceError::DuplicateName(name.to_string()));
+        }
         let workspace = Workspace::new(name);
         let id = workspace.id.clone();
         self.workspaces.push(workspace);
         self.active = Some(id.clone());
         let _ = self.save(&id);
         self.persist_active();
-        id
+        Ok(id)
     }
 
     /// The file remembering which workspace was active, if this manager
@@ -710,8 +762,8 @@ mod tests {
     #[test]
     fn test_manager_create_and_open() {
         let mut manager = WorkspaceManager::new();
-        let a = manager.create("A");
-        let b = manager.create("B");
+        let a = manager.create("A").unwrap();
+        let b = manager.create("B").unwrap();
         assert_eq!(manager.list().len(), 2);
         // The most recently created is active.
         assert_eq!(manager.active_id(), Some(&b));
@@ -723,7 +775,7 @@ mod tests {
     #[test]
     fn test_manager_delete() {
         let mut manager = WorkspaceManager::new();
-        let a = manager.create("A");
+        let a = manager.create("A").unwrap();
         assert!(manager.delete(&a));
         assert!(manager.active_id().is_none());
         assert!(!manager.delete(&a));
@@ -733,7 +785,7 @@ mod tests {
     fn test_manager_persistence_roundtrip() {
         let dir = std::env::temp_dir().join(format!("omariglol-test-{}", now_millis()));
         let mut manager = WorkspaceManager::with_dir(&dir);
-        let id = manager.create("Persisted");
+        let id = manager.create("Persisted").unwrap();
         manager
             .get_mut(&id)
             .unwrap()
@@ -753,8 +805,9 @@ mod tests {
     #[test]
     fn test_add_instrument_configured_keeps_explicit_transport() {
         let mut workspace = Workspace::new("Configured");
-        let id =
-            workspace.add_instrument_configured(device("192.168.1.50"), Transport::Vxi11, None, 7);
+        let id = workspace
+            .add_instrument_configured(device("192.168.1.50"), Transport::Vxi11, None, 7)
+            .unwrap();
         assert_eq!(id.as_str(), "vxi11:192.168.1.50");
         let instrument = workspace.instrument(&id).unwrap();
         assert_eq!(instrument.config.transport, Transport::Vxi11);
@@ -762,11 +815,43 @@ mod tests {
     }
 
     #[test]
+    fn test_add_instrument_configured_rejects_transport_mismatch() {
+        let mut workspace = Workspace::new("Mismatch");
+        assert_eq!(
+            workspace.add_instrument_configured(device("192.168.1.50"), Transport::Usb, None, 3),
+            Err(WorkspaceError::TransportMismatch)
+        );
+        assert!(workspace.instruments.is_empty());
+    }
+
+    #[test]
+    fn test_add_instrument_configured_clamps_zero_timeout() {
+        let mut workspace = Workspace::new("Timeout");
+        let id = workspace
+            .add_instrument_configured(device("192.168.1.50"), Transport::Raw, None, 0)
+            .unwrap();
+        assert_eq!(workspace.instrument(&id).unwrap().config.timeout_secs, 1);
+    }
+
+    #[test]
+    fn test_create_rejects_empty_and_duplicate_names() {
+        let mut manager = WorkspaceManager::new();
+        assert_eq!(manager.create("   "), Err(WorkspaceError::EmptyName));
+        let id = manager.create("  Bench  ").unwrap();
+        assert_eq!(manager.get(&id).unwrap().name, "Bench");
+        assert_eq!(
+            manager.create("Bench"),
+            Err(WorkspaceError::DuplicateName("Bench".to_string()))
+        );
+        assert_eq!(manager.list().len(), 1);
+    }
+
+    #[test]
     fn test_active_workspace_persists() {
         let dir = std::env::temp_dir().join(format!("omariglol-active-{}", now_millis()));
         let mut manager = WorkspaceManager::with_dir(&dir);
-        let first = manager.create("First");
-        let second = manager.create("Second");
+        let first = manager.create("First").unwrap();
+        let second = manager.create("Second").unwrap();
         assert!(manager.open(&first));
 
         let mut reloaded = WorkspaceManager::with_dir(&dir);
@@ -820,12 +905,9 @@ mod tests {
     #[test]
     fn test_update_instrument_transport_rekeys_references() {
         let mut workspace = Workspace::new("Rekey");
-        let id = workspace.add_instrument_configured(
-            device("192.168.1.50"),
-            Transport::Raw,
-            Some(5025),
-            3,
-        );
+        let id = workspace
+            .add_instrument_configured(device("192.168.1.50"), Transport::Raw, Some(5025), 3)
+            .unwrap();
         assert_eq!(id.as_str(), "raw:192.168.1.50");
 
         let mut preset = Preset::new("p1", "P");
@@ -853,10 +935,12 @@ mod tests {
     #[test]
     fn test_update_instrument_rejects_collision() {
         let mut workspace = Workspace::new("Collision");
-        let raw =
-            workspace.add_instrument_configured(device("192.168.1.50"), Transport::Raw, None, 3);
-        let vxi =
-            workspace.add_instrument_configured(device("192.168.1.50"), Transport::Vxi11, None, 3);
+        let raw = workspace
+            .add_instrument_configured(device("192.168.1.50"), Transport::Raw, None, 3)
+            .unwrap();
+        let vxi = workspace
+            .add_instrument_configured(device("192.168.1.50"), Transport::Vxi11, None, 3)
+            .unwrap();
         assert_ne!(raw, vxi);
 
         let update = InstrumentUpdate {
@@ -893,7 +977,7 @@ mod tests {
     #[test]
     fn test_manager_restore_after_delete() {
         let mut manager = WorkspaceManager::new();
-        let id = manager.create("Undoable");
+        let id = manager.create("Undoable").unwrap();
         let snapshot = manager.get(&id).unwrap().clone();
         assert!(manager.delete(&id));
         assert!(manager.get(&id).is_none());

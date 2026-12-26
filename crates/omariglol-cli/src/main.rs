@@ -957,7 +957,11 @@ fn add_discovered_to_workspace(
             .ok_or_else(|| anyhow::anyhow!("no workspace '{name}' in {}", dir.display()))?,
         None => {
             if manager.active().is_none() {
-                manager.create("Default");
+                if let Some(id) = manager.list().first().map(|workspace| workspace.id.clone()) {
+                    manager.open(&id);
+                } else {
+                    manager.create("Default")?;
+                }
             }
             manager
                 .active_id()
@@ -2349,7 +2353,7 @@ fn cmd_workspace(args: WorkspaceArgs) -> anyhow::Result<()> {
             print_table(&["ACTIVE", "ID", "NAME", "INSTRUMENTS", "CONNECTED"], &rows);
         }
         WorkspaceCommand::Create { name } => {
-            let id = manager.create(name);
+            let id = manager.create(name)?;
             manager.save(&id)?;
             println!("created {id} in {}", dir.display());
         }
@@ -2414,7 +2418,8 @@ fn cmd_workspace(args: WorkspaceArgs) -> anyhow::Result<()> {
                 Transport::HiSlip | Transport::Usb => {}
             }
             let target = manager.get_mut(&id).expect("resolved above");
-            let instrument_id = target.add_instrument_configured(device, transport, port, timeout);
+            let instrument_id =
+                target.add_instrument_configured(device, transport, port, timeout)?;
             let name = target.name.clone();
             manager.save(&id)?;
             println!("added {instrument_id} to '{name}'");

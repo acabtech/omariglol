@@ -678,12 +678,10 @@ impl Workspace {
         let mut data = self.data.lock().unwrap();
         // Use the configured add so the id matches the transport actually
         // requested, instead of the one inferred from advertised ports.
-        let id = data.inner.add_instrument_configured(
-            device,
-            kind,
-            port,
-            persisted_timeout_secs(timeout),
-        );
+        let id = data
+            .inner
+            .add_instrument_configured(device, kind, port, persisted_timeout_secs(timeout))
+            .map_err(|error| PyValueError::new_err(error.to_string()))?;
         // Structural change: save before connecting so a failed connection
         // cannot leave the file out of step with the in-memory workspace.
         data.persist()?;

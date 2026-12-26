@@ -142,6 +142,21 @@ semantic versioning.
   order the API actually accepts.
 - The roadmap no longer has two `0.1.7` sections; waveform capture is listed
   under `0.1.6`, where it shipped.
+- Batch and single-instrument SCPI commands no longer hold the global session
+  map lock across network I/O: each connection has its own mutex, so a slow or
+  timed-out instrument cannot stall commands against the others. The daemon's
+  `open` handler likewise connects outside the map lock.
+- Creating a workspace now trims the name and rejects empty or duplicate names,
+  the same rules as renaming. `add_instrument_configured` also rejects a
+  transport that cannot reach the device and clamps a zero timeout to one
+  second.
+- ASCII waveform captures use a realistic per-point byte budget instead of one
+  byte per sample, so valid text captures no longer fail the chunk-size guard.
+- Intel HEX firmware parsing reads records from the correct offset, so every
+  count, address, type and data field is no longer nibble-shifted.
+- A definite-length block's trailing terminator is consumed even when it
+  arrives in a later TCP segment, so the next query no longer sees an empty
+  line.
 
 ## [0.2.1] — 2026-12-13
 

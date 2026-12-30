@@ -1,4 +1,4 @@
-# GUI examples — Rigol DS1054Z
+# GUI examples: Rigol DS1054Z
 
 A set of small, focused Python scripts that drive a **Rigol DS1054Z** from the
 desktop app's **Script** panel. Each script triggers **one** basic function, so
@@ -12,7 +12,7 @@ live chart and status line.
 ## How they connect
 
 The GUI's script engine runs in the same process as the app, but it does **not**
-reuse the app's live connections — a script opens its own. Every example uses
+reuse the app's live connections; a script opens its own. Every example uses
 the single-instrument API:
 
 ```python

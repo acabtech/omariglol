@@ -32,7 +32,7 @@ ASSETS = ROOT / "assets"
 REPO = "https://github.com/acabtech/omariglol"
 SITE_URL = "https://omariglol.alatcerdas.tech"
 DEFAULT_DESC = (
-    "LXI / SCPI instrument control for the Omarchy desktop — a native "
+    "LXI / SCPI instrument control for the Omarchy desktop: a native "
     "reimplementation of lxi-tools with Python scripting and Omarchy theming."
 )
 
@@ -131,7 +131,7 @@ def rewrite_links(fragment: str, src_dir: str | None = None) -> str:
 def page(title: str, body: str, *, depth: int, desc: str = DEFAULT_DESC,
          sidebar: str = "", page_url: str = "", edit: str = "") -> str:
     root = "../" * depth
-    full_title = title if title.startswith("omariglol") else f"{title} — omariglol"
+    full_title = title if title.startswith("omariglol") else f"{title} · omariglol"
     desc_e = html.escape(desc, quote=True)
     article = f'<article class="article">\n{body}\n{edit}\n</article>'
     inner = f'<div class="docs">\n{sidebar}\n{article}\n</div>' if sidebar else article
@@ -172,7 +172,7 @@ def page(title: str, body: str, *, depth: int, desc: str = DEFAULT_DESC,
     <a href="{REPO}">Source</a>
     <a href="{REPO}/releases">Releases</a>
     <a href="{root}docs/index.html">Docs</a>
-    <span class="spacer">omariglol — LXI / SCPI for Omarchy.</span>
+    <span class="spacer">omariglol: LXI / SCPI for Omarchy.</span>
   </div>
 </footer>
 </body>
@@ -228,7 +228,7 @@ def build(out: Path) -> None:
     landing_src = (SITE / "index.md").read_text()
     landing_body = rewrite_links(render_markdown(landing_src))
     landing_body = landing_body.replace("<!--screenshot-->", screenshot_block())
-    (out / "index.html").write_text(page("omariglol — LXI / SCPI instrument control for Omarchy",
+    (out / "index.html").write_text(page("omariglol: LXI / SCPI instrument control for Omarchy",
                                          landing_body, depth=0, page_url="index.html"))
 
     # Documentation index + pages

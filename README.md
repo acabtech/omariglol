@@ -2,8 +2,8 @@
 
 **A native-to-Omarchy reimplementation of [lxi-tools](https://github.com/lxi-tools/lxi-tools).**
 
-`omariglol` talks to LXI / SCPI test instruments — oscilloscopes, power supplies,
-signal generators, DMMs and vector network analyzers — over VXI-11, raw TCP and
+`omariglol` talks to LXI / SCPI test instruments (oscilloscopes, power supplies,
+signal generators, DMMs and vector network analyzers) over VXI-11, raw TCP and
 USB (USBTMC), and presents them through a CLI, a themed desktop app, and the
 Omarchy shell itself.
 
@@ -108,7 +108,7 @@ Two independent integration points, both scaffolded in `omarchy/`:
 - **Theme inheritance.** A template at `omarchy/themed/omariglol-theme.toml.tpl`
   is rendered by Omarchy's own theming engine into
   `~/.local/state/omarchy/current/theme/`, so `omariglol` follows every theme
-  switch — including themes that did not exist when this was written.
+  switch, including themes that did not exist when this was written.
 - **Shell plugin.** A Quickshell plugin (`omarchy/plugin/`) that puts an
   instrument in the top bar and lets you fire a measurement without leaving
   whatever you are doing.
@@ -186,7 +186,7 @@ multifunction I/O card (`usb:0x3923:0x717B`) is a first-class device at the
 **detection and identity** level: it is recognised by its vendor/product id,
 labelled a *data acquisition device*, and listed by `riglol usb list` with
 driver kind `daq`. Because it exposes no SCPI/USBTMC endpoint, it intentionally
-has an empty command surface — there is no `*IDN?` to send it, and no DAQ I/O
+has an empty command surface: there is no `*IDN?` to send it, and no DAQ I/O
 is issued. Recognition is descriptor-based via the `USB_DEVICE_PROFILES` table
 (the non-SCPI analogue of the IDN-keyed `DRIVER_PROFILES`).
 
@@ -236,15 +236,15 @@ the `daq` driver kind in `riglol usb list`.
 
 ## Roadmap
 
-- **0.2.x** — the feature set above; the current release is 0.2.1.
-- **0.3.0** — scripting depth: the saved snippet library (CLI and desktop) and
+- **0.2.x**: the feature set above; the current release is 0.2.1.
+- **0.3.0**: scripting depth. The saved snippet library (CLI and desktop) and
   the headless daemon that shares instrument connections have landed; the
   desktop daemon surface remains.
-- **Later** — HDF5 export.
+- **Later**: HDF5 export.
 
 ## License
 
-MIT — see [`LICENSE.txt`](LICENSE.txt).
+MIT; see [`LICENSE.txt`](LICENSE.txt).
 
 `omariglol` is an independent reimplementation. It shares no code with
 `lxi-tools`, which is licensed separately.

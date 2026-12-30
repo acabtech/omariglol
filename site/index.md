@@ -1,7 +1,7 @@
 <div class="hero">
 <h1>omariglol</h1>
 <p class="tagline">LXI / SCPI instrument control, native to Omarchy.</p>
-<p class="lede">A native reimplementation of <a href="https://github.com/lxi-tools/lxi-tools">lxi-tools</a>: talk to oscilloscopes, power supplies, signal generators and DMMs over VXI-11, raw TCP and USB (USBTMC) — from a CLI, a themed desktop app, and the Omarchy shell itself. Organise them into workspaces and measure the whole rack at once.</p>
+<p class="lede">A native reimplementation of <a href="https://github.com/lxi-tools/lxi-tools">lxi-tools</a>: talk to oscilloscopes, power supplies, signal generators and DMMs over VXI-11, raw TCP and USB (USBTMC). Drive them from a CLI, a themed desktop app, and the Omarchy shell itself. Organise them into workspaces and measure the whole rack at once.</p>
 <div class="badges">
 <span class="badge ok">v0.2.1</span>
 <span class="badge">Omarchy 4.x</span>
@@ -20,8 +20,8 @@
 
 ## What it is
 
-`omariglol` talks to LXI / SCPI test instruments — oscilloscopes, power supplies,
-signal generators, DMMs — over VXI-11, raw TCP and USB (USBTMC), and presents
+`omariglol` talks to LXI / SCPI test instruments (oscilloscopes, power supplies,
+signal generators, DMMs) over VXI-11, raw TCP and USB (USBTMC), and presents
 them through a CLI, a themed desktop app, and the Omarchy shell itself.
 Instruments live in
 named workspaces, with presets, routing rules, triggers and a shared timeline,
@@ -35,14 +35,14 @@ anything that speaks SCPI is fair game.
 `lxi-tools` is excellent and this project exists because of it, not in spite of
 it. Three things motivated a reimplementation:
 
-1. **It is a C/GTK application.** `omariglol` is Rust + Tauri — a single
+1. **It is a C/GTK application.** `omariglol` is Rust + Tauri: a single
    static-ish binary, no GTK theme drift, and a real IPC surface for other
    programs to drive.
 2. **Its scripting language is Lua.** `omariglol` uses **Python** instead, so
    test scripts can use the same ecosystem engineers already automate with.
 3. **It does not know about Omarchy.** `omariglol` reads the live Omarchy
    palette and inherits whatever theme you are running, with zero per-theme
-   code — and it can be triggered from the shell's top bar.
+   code, and it can be triggered from the shell's top bar.
 
 ## Highlights
 
@@ -53,7 +53,7 @@ it. Three things motivated a reimplementation:
 <div class="card"><span class="ico">🎛️</span><h3>Measure the rack</h3><p>Measure or autoscale every instrument in a workspace in parallel, with per-type defaults, a command override and a snapshot of each screen and reading.</p></div>
 <div class="card"><span class="ico">🐍</span><h3>Python scripting</h3><p>An embedded CPython engine exposes <code>connect()</code> and a multi-instrument <code>Workspace</code> API, with CSV logging, live chart samples and <code>numpy</code>/<code>matplotlib</code> for free.</p></div>
 <div class="card"><span class="ico">🖼️</span><h3>Screenshots</h3><p>IEEE-488.2 block capture over raw TCP, VXI-11 or USBTMC, with per-vendor profiles for Rigol, Keysight and Rohde & Schwarz instruments.</p></div>
-<div class="card"><span class="ico">🎨</span><h3>Native to Omarchy</h3><p>A Quickshell bar widget plus a theme template, so the app follows every theme switch — including themes that did not exist when this was written.</p></div>
+<div class="card"><span class="ico">🎨</span><h3>Native to Omarchy</h3><p>A Quickshell bar widget plus a theme template, so the app follows every theme switch, including themes that did not exist when this was written.</p></div>
 <div class="card"><span class="ico">🧩</span><h3>One protocol core</h3><p>The CLI, the desktop app and the shell plugin all sit on <code>omariglol-core</code>. No frontend grows its own SCPI handling.</p></div>
 </div>
 
@@ -83,22 +83,22 @@ are in [Omarchy integration](docs/omarchy-integration.html).
 
 ## Requirements
 
-- **Omarchy 4.x** — Hyprland and `omarchy-shell` (Quickshell). Arch Linux.
+- **Omarchy 4.x**: Hyprland and `omarchy-shell` (Quickshell). Arch Linux.
 - Rust (stable), Node.js 20+, and the usual Tauri Linux dependencies.
 - CPython development headers for the scripting crate.
 
 ## Documentation
 
-- [Overview](docs/overview.html) — what it is and how to build it.
-- [Architecture](docs/architecture.html) — how the pieces fit together.
-- [Omarchy integration](docs/omarchy-integration.html) — theming and the shell plugin.
-- [Python examples](docs/python-examples.html) — scripts for the desktop app.
-- [CLI examples](docs/cli-examples.html) — shell scripts around `riglol`.
-- [Roadmap](docs/roadmap.html) — where the project is going.
+- [Overview](docs/overview.html): what it is and how to build it.
+- [Architecture](docs/architecture.html): how the pieces fit together.
+- [Omarchy integration](docs/omarchy-integration.html): theming and the shell plugin.
+- [Python examples](docs/python-examples.html): scripts for the desktop app.
+- [CLI examples](docs/cli-examples.html): shell scripts around `riglol`.
+- [Roadmap](docs/roadmap.html): where the project is going.
 - [Full index](docs/index.html)
 
 ## Attribution
 
-Thank you to the [lxi-tools](https://github.com/lxi-tools/lxi-tools) project —
+Thank you to the [lxi-tools](https://github.com/lxi-tools/lxi-tools) project,
 for the reference implementation, and for the years of instrument wrangling it
 saved. This project is a grateful homage.

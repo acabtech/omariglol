@@ -1,4 +1,4 @@
-# CLI examples — Rigol DS1054Z
+# CLI examples: Rigol DS1054Z
 
 A set of small, focused shell scripts that drive a **Rigol DS1054Z** through the
 `riglol` command-line interface. Each script triggers **one** basic function, so
@@ -6,7 +6,7 @@ they double as a reference for the exact SCPI mnemonic behind each operation.
 
 These are *not* standalone SCPI clients: every script shells out to `riglol`
 (mostly `riglol scpi`), which owns the transport, framing and timeouts. That is
-deliberate — the examples show how to *use the tool*, not how to reimplement it.
+deliberate: the examples show how to *use the tool*, not how to reimplement it.
 
 ## Prerequisites
 
@@ -76,7 +76,7 @@ it an instrument:
 
 [`21_ni6009.sh`](21_ni6009.sh) demonstrates a USB device that speaks **no SCPI
 at all**: the National Instruments USB-6009 DAQ card (`3923:717B`) has no
-USBTMC interface and no `*IDN?`. The example only enumerates it — it shows up
+USBTMC interface and no `*IDN?`. The example only enumerates it; it shows up
 in `riglol usb list` with driver kind `daq`. There is no SCPI to send. See
 [`docs/ni-usb6009.md`](../../docs/ni-usb6009.md).
 

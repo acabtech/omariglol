@@ -21,7 +21,7 @@ The whole instrument-facing surface. Module map:
 
 | Module | Responsibility |
 | --- | --- |
-| `device` | `Device`, `Target`, `Transport` — the shared instrument model |
+| `device` | `Device`, `Target`, `Transport`: the shared instrument model |
 | `error` | `Error`, `Result`, VXI-11 error-code naming |
 | `transport::rpc` | ONC RPC client, XDR codec, portmapper (`GETPORT`, `DUMP`) |
 | `transport::vxi11` | VXI-11 `device_core` channel: `create_link`, `device_write`, `device_read`, … |
@@ -34,7 +34,7 @@ The whole instrument-facing surface. Module map:
 | `workspace` | `Workspace`, `WorkspaceManager` and JSON persistence |
 | `preset` / `rule` / `trigger` | Batch presets, conditional routing and the trigger graph |
 | `timeline` | The shared, timestamped event log |
-| `driver` | `InstrumentDriver` — a named command surface derived from `*IDN?` |
+| `driver` | `InstrumentDriver`: a named command surface derived from `*IDN?` |
 | `measure` | Parallel measurement fan-out across a workspace |
 | `autoscale` | Parallel autoscale across instruments that support it |
 | `netconfig` | Local interface, subnet, gateway and VLAN detection |
@@ -47,8 +47,8 @@ The whole instrument-facing surface. Module map:
 #### Why implement ONC RPC by hand?
 
 VXI-11 is an ONC RPC program, so a full RPC stack is the obvious dependency.
-We implement the slice we need instead — `CALL`/`REPLY` framing with record
-marking, `AUTH_NULL` credentials, and two portmapper calls — because:
+We implement the slice we need instead (`CALL`/`REPLY` framing with record
+marking, `AUTH_NULL` credentials, and two portmapper calls) because:
 
 - It is roughly 200 lines and fully testable.
 - The portmapper `DUMP` call has to run over **UDP broadcast**, which most

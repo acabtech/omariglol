@@ -127,13 +127,13 @@ omarchy plugin add /path/to/omariglol/omarchy/plugin --enable
 The panel has four things:
 
 1. a **trigger button** that measures every instrument in the active workspace
-   at once — unless a Python script is configured, in which case it runs the
+   at once, unless a Python script is configured, in which case it runs the
    script instead;
 2. a **Detect** button that runs `riglol discover --json --mdns` and lists the
    instruments found, with their address and discovery method. Detection is
    read-only: each row has an **Add** action that runs `riglol workspace add`
-   against the active workspace — or the configured `workspace`, passed through
-   as `--workspace` — so a scan can never change the workspace on its own;
+   against the active workspace (or the configured `workspace`, passed through
+   as `--workspace`) so a scan can never change the workspace on its own;
 3. the **workspace instrument list**, with each instrument's last reading or
    error. `▷` measures just that instrument (`riglol measure --instrument`), the
    label opens an inline editor for label/timeout/port/transport (`riglol
@@ -157,5 +157,5 @@ instrument.
 
 Omarchy tells you plainly before installing a plugin that plugins run as
 arbitrary unsandboxed code. Ours should stay small and obvious for exactly that
-reason: no network code, no dynamic evaluation — just a `Process` call to the
+reason: no network code, no dynamic evaluation, just a `Process` call to the
 CLI and a UI to show the answer.

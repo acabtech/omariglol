@@ -1,17 +1,17 @@
 # Roadmap
 
-## 0.1.4 → 0.1.7 — SCPI over USB
+## 0.1.4 → 0.1.7: SCPI over USB
 
 USB work is pulled forward out of 0.2.0. 0.1.3 delivered the initial DS1054Z
 transport; 0.1.4 is the hardening release that followed end-to-end testing and
 0.1.5 is a patch release for the plugin manifest and transport fixes. The full
 plan is in [`plans/0.1.3-usb-scpi.md`](../plans/0.1.3-usb-scpi.md).
 
-### 0.1.3 — Rigol DS1054Z over USBTMC (delivered)
+### 0.1.3: Rigol DS1054Z over USBTMC (delivered)
 
-- [x] `usb` — `UsbId`, `UsbSelector`, enumeration, driver status
-- [x] `usb::backend` — rusb-backed bulk/control transfers, feature-gated
-- [x] `usb::usbtmc` — USBTMC framing, implementing `ScpiTransport`
+- [x] `usb`: `UsbId`, `UsbSelector`, enumeration, driver status
+- [x] `usb::backend`: rusb-backed bulk/control transfers, feature-gated
+- [x] `usb::usbtmc`: USBTMC framing, implementing `ScpiTransport`
 - [x] `Transport::Usb` and `usb:0xVVVV:0xPPPP[:SERIAL]` addressing
 - [x] `riglol scpi|screenshot|benchmark|driver --usb`
 - [x] `riglol usb list`
@@ -21,21 +21,21 @@ plan is in [`plans/0.1.3-usb-scpi.md`](../plans/0.1.3-usb-scpi.md).
 - [x] Non-disruptive UDP portmapper LXI detection (M0 spike)
 - [x] `PMAP_DUMP` presence-flag decoding fix for broadcast discovery
 
-### 0.1.4 — hardening, generic USBTMC and USB discovery
+### 0.1.4: hardening, generic USBTMC and USB discovery
 
 - [x] End-to-end hardening after 0.1.3 hardware testing (see `CHANGELOG.md`)
 - [ ] Any USBTMC-class instrument verified on hardware
 - [x] Hotplug events (polling monitor: `HotplugMonitor`, `riglol usb watch`)
 - [x] USB merged into discovery and the Discovery panel
 
-### 0.1.5 — plugin install and transport fixes
+### 0.1.5: plugin install and transport fixes
 
 - [x] Repository-root plugin manifest for `omarchy plugin add`
 - [x] Transport-aware screenshot IPC (USB and VXI-11)
 - [x] Parametrised SCPI query detection in the console
 - [x] Workspace reconnect preserves the USB selector and device name
 
-### 0.1.6 — waveform capture and SUMP
+### 0.1.6: waveform capture and SUMP
 
 - [x] `usb::sump` command set, metadata parsing and sample/RLE decoding
       (unit-tested against synthetic wire data)
@@ -44,40 +44,40 @@ plan is in [`plans/0.1.3-usb-scpi.md`](../plans/0.1.3-usb-scpi.md).
 - [x] `waveform` model and `riglol capture` (full-memory capture with DS1000Z
       RAW chunk stitching, NumPy `.npy` + JSON metadata output)
 
-### 0.1.7 — all targets over USB
+### 0.1.7: all targets over USB
 
 - [x] NI USB-6001 and Sipeed SLogic16U3 stubs (identify from descriptors,
       clear not-yet-implemented error on capture)
 - [ ] Every listed device reachable (capture or a clear not-yet-implemented error)
 
-## 0.1.0 — parity with lxi-tools
+## 0.1.0: parity with lxi-tools
 
 The goal: someone who uses `lxi-tools` can switch and lose nothing, and gain
 Python scripting plus Omarchy integration.
 
 ### `omariglol-core`
 
-- [x] `transport::rpc` — XDR codec, ONC RPC `CALL`/`REPLY`, record marking
-- [x] `transport::rpc` — portmapper `GETPORT` (TCP and UDP) and `DUMP`
-- [x] `transport::vxi11` — `create_link`, `device_write`, `device_read`,
+- [x] `transport::rpc`: XDR codec, ONC RPC `CALL`/`REPLY`, record marking
+- [x] `transport::rpc`: portmapper `GETPORT` (TCP and UDP) and `DUMP`
+- [x] `transport::vxi11`: `create_link`, `device_write`, `device_read`,
       `destroy_link`
-- [x] `transport::vxi11` — `device_readstb`, `device_trigger`, `device_clear`,
+- [x] `transport::vxi11`: `device_readstb`, `device_trigger`, `device_clear`,
       `device_lock`, `device_remote`/`local`
-- [x] `transport::raw` — TCP 5025 with newline framing and partial-read handling
-- [x] `discovery` — VXI-11 broadcast `PMAP_DUMP`, merged with mDNS results
+- [x] `transport::raw`: TCP 5025 with newline framing and partial-read handling
+- [x] `discovery`: VXI-11 broadcast `PMAP_DUMP`, merged with mDNS results
       (parser fixed against the presence-flag XDR list encoding, M0 spike)
-- [x] `discovery` — mDNS/DNS-SD browse of `_lxi`, `_scpi-raw`, `_vxi-11`
-- [x] `discovery` — non-disruptive portmapper-only LXI detection over UDP
+- [x] `discovery`: mDNS/DNS-SD browse of `_lxi`, `_scpi-raw`, `_vxi-11`
+- [x] `discovery`: non-disruptive portmapper-only LXI detection over UDP
       (`GETPORT`, no VXI-11 link), see [`spikes/M0-portmapper-detection.md`](spikes/M0-portmapper-detection.md)
-- [x] `discovery` — parallel subnet scan with direct SCPI `*IDN?` probes
-- [x] `discovery_engine` — TTL cache with incremental rescans
-- [x] `screenshot` — IEEE-488.2 definite- and indefinite-length block parsing
-- [x] `screenshot` — profiles for Rigol DS1000Z/DS2000/DS4000, Keysight
+- [x] `discovery`: parallel subnet scan with direct SCPI `*IDN?` probes
+- [x] `discovery_engine`: TTL cache with incremental rescans
+- [x] `screenshot`: IEEE-488.2 definite- and indefinite-length block parsing
+- [x] `screenshot`: profiles for Rigol DS1000Z/DS2000/DS4000, Keysight
       InfiniiVision, Rohde & Schwarz
-- [x] `waveform` — preamble parsing, DS1000Z RAW chunk stitching (`:WAV:STAR`/
+- [x] `waveform`: preamble parsing, DS1000Z RAW chunk stitching (`:WAV:STAR`/
       `:WAV:STOP` at 250 k points), byte/word/ASCII decoding, NumPy `.npy` and
       CSV writers
-- [x] `benchmark` — round-trip statistics with percentiles
+- [x] `benchmark`: round-trip statistics with percentiles
 
 ### `omariglol-script`
 
@@ -123,7 +123,7 @@ Python scripting plus Omarchy integration.
 - [x] Parallel workspace measurement and autoscale
 - [x] Snapshot capture (PNG + measurement CSV) after measure and script runs
 
-## 0.3.0 — scripting depth
+## 0.3.0: scripting depth
 
 - [x] Live charts in the Script mode (line, scatter, gauge)
 - [x] Multi-instrument scripts
